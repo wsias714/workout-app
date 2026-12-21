@@ -39,7 +39,9 @@ export default function SwipeableRow({ onDelete, deleteLabel = "Delete", disable
   };
 
   return (
-    <div style={{ position: "relative", overflowX: "hidden", overflowY: "visible" }}>
+    // "clip", not "hidden": hidden turns this wrapper into a scroll container around the inputs
+    // (CSS forces overflow-y to auto), and iOS scrolls it when a field is focused.
+    <div style={{ position: "relative", overflowX: "clip", overflowY: "visible" }}>
       <div
         onClick={() => { setOffsetX(0); onDelete(); }}
         style={{
