@@ -49,7 +49,6 @@ const tokens = (): Tokens | null => {
 };
 
 export const isConnected = () => !!tokens() && !!getAppKey();
-export const getRefreshToken = () => tokens()?.refresh ?? "";
 export const disconnect = () => put(K.tokens, null);
 
 /** Step 1: send the user to Dropbox. `manual` uses the copy-the-code flow (no redirect). */
