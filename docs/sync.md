@@ -34,7 +34,7 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
 - Over 1 MB, workouts older than the keep window (24, then 12, 6, 3 months until it fits) are rolled
   up to each exercise's best set (same shape, so charts, PRs and progression keep working) and the
   **full originals are written to `archive/<year>.json` first**. Still over: activity older than
-  12 months collapses to monthly totals.
+  12 months collapses to monthly totals (whole months only; merge drops the originals a total covers).
 - Tombstones expire after 180 days (must exceed the longest a phone stays offline).
 - Backups: premigration copies are kept; auto backups keep the newest 3 plus the newest of each of the last 6 months.
 - "Export everything" in Settings merges the archive back in.

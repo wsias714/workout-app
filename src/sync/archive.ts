@@ -69,13 +69,14 @@ export function compactIfOver(d: GymData, nowMs: number, budget = DATA_BUDGET, w
   return { data: cur, archived };
 }
 
-/** Sessions older than 12 months collapse to one entry per month and type. */
+/** Months wholly older than 12 months collapse to one entry per month and type. Whole months only, so a total
+    covers every session of its month and merge can drop a phone's originals. */
 export function rollActivity(acts: Activity[], nowMs: number): Activity[] {
-  const cutoff = new Date(nowMs - 365 * DAY).toISOString();
+  const cutoff = new Date(nowMs - 365 * DAY).toISOString().slice(0, 7);
   const keep: Activity[] = [];
   const months = new Map<string, Activity>();
   for (const a of acts) {
-    if (a.date >= cutoff || a.id.startsWith("am_")) {
+    if (a.date.slice(0, 7) >= cutoff || a.id.startsWith("am_")) {
       keep.push(a);
       continue;
     }

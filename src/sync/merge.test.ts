@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { TOMBSTONE_DAYS, mergeData, pruneTombstones, sameData, withTomb } from "./merge.ts";
 import type { GymData, Meta, Routine, Workout } from "./types.ts";
+import { rollActivity } from "./archive.ts";
 
 const baseMeta = (over: Partial<Meta> = {}): Meta => ({
   gyms: [{ id: "main", name: "Main Gym" }, { id: "hoa", name: "HOA Gym" }],
@@ -13,6 +14,13 @@ const wk = (id: string, date = "2026-03-01T10:00:00.000Z"): Workout => ({
 const data = (over: Partial<GymData> = {}): GymData => ({ workouts: [], meta: baseMeta(), activity: [], ...over });
 const routine = (id: string, name: string, updated?: number): Routine => ({ id, name, gym: "main", exercises: [], updated });
 const ids = (xs: { id: string }[]) => xs.map((x) => x.id).sort();
+
+test("a monthly total replaces the sessions it covers, so a roll-up is not counted twice", () => {
+  const old = data({ activity: [{ id: "1", date: "2024-03-02", type: "Running" }, { id: "2", date: "2024-03-20", type: "Running" }] });
+  const rolled = data({ activity: rollActivity(old.activity, Date.parse("2026-12-01")) });
+  assert.deepEqual(ids(mergeData(old, rolled).activity), ["am_2024-03_Running"]);
+  assert.equal(rollActivity(mergeData(old, rolled).activity, Date.parse("2026-12-01"))[0].count, 2);
+});
 
 test("workouts union by id, newest first, nothing dropped", () => {
   const a = data({ workouts: [wk("a", "2026-01-01T00:00:00.000Z"), wk("c", "2026-03-01T00:00:00.000Z")] });

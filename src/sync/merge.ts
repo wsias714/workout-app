@@ -87,6 +87,9 @@ export function mergeData(local: GymData, remote: GymData): GymData {
     act.set(x.id, have ? pick(have, x) : x);
   }
 
+  // A monthly total already counts its month's sessions; a phone still holding them must not add them back.
+  for (const [id, x] of act) if (!id.startsWith("am_") && act.has(`am_${x.date.slice(0, 7)}_${x.type}`)) act.delete(id);
+
   const meta: Meta = {
     ...remote.meta,
     ...local.meta,

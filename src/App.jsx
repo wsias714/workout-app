@@ -373,15 +373,15 @@ export default function App() {
   useEffect(() => { if (loaded.current) saveKey("gym:activity", activity); }, [activity]);
   useEffect(() => { if (loaded.current) saveKey("gym:session", session ? { session, exIdx } : null); }, [session, exIdx]);
 
-  /* rest timer tick */
+  /* rest timer tick: read the clock, since a locked phone pauses the app */
   useEffect(() => {
     if (!rest.running) return;
     const t = setInterval(() => {
       setRest((r) => {
-        if (r.left <= 1) return { ...r, left: 0, running: false };
-        return { ...r, left: r.left - 1 };
+        const left = Math.max(0, Math.ceil((r.end - Date.now()) / 1000));
+        return { ...r, left, running: left > 0 };
       });
-    }, 1000);
+    }, 250);
     return () => clearInterval(t);
   }, [rest.running]);
 
@@ -686,7 +686,7 @@ export default function App() {
     const set = session.exercises[ei].sets[si];
     updateSet(ei, si, { done: !set.done });
     if (!set.done) {
-      setRest({ left: settings.restDefault, total: settings.restDefault, running: true });
+      setRest({ left: settings.restDefault, total: settings.restDefault, end: Date.now() + settings.restDefault * 1000, running: true });
     }
   };
 
@@ -825,7 +825,7 @@ export default function App() {
             <div style={{ flex: 1, height: 4, background: C.line, borderRadius: 4, overflow: "hidden" }}>
               <div style={{ height: "100%", width: `${(rest.left / rest.total) * 100}%`, background: C.cyan }} />
             </div>
-            <button onClick={() => setRest((r) => ({ ...r, left: r.left + 30 }))} style={miniBtn}>+30</button>
+            <button onClick={() => setRest((r) => ({ ...r, left: r.left + 30, end: r.end + 30000 }))} style={miniBtn}>+30</button>
             <button onClick={() => setRest({ left: 0, total: 0, running: false })} style={miniBtn}>Skip</button>
           </div>
         </div>
