@@ -842,6 +842,12 @@ export default function App() {
       )}
 
       <div style={{ padding: `calc(16px + env(safe-area-inset-top)) 16px ${rest.running ? 160 : 92}px` }}>
+        {sync.expired && (
+          <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, background: C.surface, border: `1px solid ${C.bad}`, borderRadius: 12, padding: 12, margin: `${tab === "today" ? 0 : 44}px 0 12px`, fontSize: 13, color: C.ink }}>
+            <span style={{ flex: 1 }}>Dropbox sign-in expired. Your workouts are saved on this phone and will sync after you reconnect.</span>
+            <button onClick={sync.reconnect} style={{ ...miniBtn, color: C.bad, borderColor: C.bad }}>Reconnect</button>
+          </div>
+        )}
         {tab === "today" &&
           (session ? (
             workoutScreen === "list" ? (

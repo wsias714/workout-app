@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { dropboxRemote, finishAuthFromUrl, isConnected } from "./dropbox.ts";
+import { isAuthError } from "./dbxerr.ts";
+import { dropboxRemote, finishAuthFromUrl, isConnected, startAuth } from "./dropbox.ts";
 import { mergeData, sameData } from "./merge.ts";
 import { readArchives, syncGym } from "./remote.ts";
 import type { Usage } from "./remote.ts";
@@ -29,6 +30,9 @@ export interface Sync {
   lastSync: string;
   usage: Usage | null;
   connected: boolean;
+  /** The stored Dropbox login no longer works: the person has to reconnect. */
+  expired: boolean;
+  reconnect: () => void;
   syncNow: () => void;
   refreshConnection: () => void;
   /** Full-detail workouts that were rolled up and moved to Dropbox archives. */
@@ -50,6 +54,7 @@ export function useSync(
   const [lastSync, setLastSync] = useState("");
   const [usage, setUsage] = useState<Usage | null>(null);
   const [connected, setConnected] = useState(isConnected());
+  const [expired, setExpired] = useState(false);
 
   const libRef = useRef(lib);
   libRef.current = lib;
@@ -82,11 +87,14 @@ export function useSync(
       if (res.pushed || res.usage.folderBytes) setUsage(res.usage);
       setLastSync(new Date().toISOString());
       setError("");
+      setExpired(false);
       setState("idle");
     } catch (e) {
       const offline = !navigator.onLine || (e instanceof TypeError && /fetch|network/i.test(e.message));
+      const auth = isAuthError(e);
+      if (auth) setExpired(true);
       setState(offline ? "offline" : "error");
-      setError(offline ? "" : e instanceof Error ? e.message : String(e));
+      setError(offline ? "" : auth ? "Dropbox sign-in expired." : e instanceof Error ? e.message : String(e));
     } finally {
       busy.current = false;
       if (again.current) {
@@ -135,11 +143,21 @@ export function useSync(
   const refreshConnection = useCallback(() => {
     const c = isConnected();
     setConnected(c);
+    setExpired(false);
     setState(c ? "idle" : "off");
     if (c) void run();
   }, [run]);
 
   const fetchArchive = useCallback(() => readArchives(dropboxRemote()), []);
 
-  return { state, error, lastSync, usage, connected, syncNow: () => void run(), refreshConnection, fetchArchive };
+  /* the old login stays put until the new one replaces it, so backing out of Dropbox keeps the banner up */
+  const reconnect = useCallback(() => {
+    startAuth()
+      .then((url) => {
+        window.location.href = url;
+      })
+      .catch((e: Error) => setError(e.message));
+  }, []);
+
+  return { state, error, lastSync, usage, connected, expired, reconnect, syncNow: () => void run(), refreshConnection, fetchArchive };
 }
