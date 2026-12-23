@@ -18,6 +18,7 @@ import { prsByWorkout, prsFor } from "./lib/prs.ts";
 import { openFeedback } from "./feedback.ts";
 import { useSync } from "./sync/useSync.ts";
 import { applyTweak } from "./lib/routineTweak.ts";
+import { extendRest } from "./lib/restTimer.ts";
 import { useCoachReview } from "./sync/useCoachReview.ts";
 import { useCoachQuestions } from "./sync/useCoachQuestions.ts";
 import { mergeData, withTomb } from "./sync/merge.ts";
@@ -825,7 +826,7 @@ export default function App() {
             <div style={{ flex: 1, height: 4, background: C.line, borderRadius: 4, overflow: "hidden" }}>
               <div style={{ height: "100%", width: `${(rest.left / rest.total) * 100}%`, background: C.cyan }} />
             </div>
-            <button onClick={() => setRest((r) => ({ ...r, left: r.left + 30, end: r.end + 30000 }))} style={miniBtn}>+30</button>
+            <button onClick={() => setRest((r) => extendRest(r))} style={miniBtn}>+30</button>
             <button onClick={() => setRest({ left: 0, total: 0, running: false })} style={miniBtn}>Skip</button>
           </div>
         </div>
