@@ -122,8 +122,10 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
     onReorder(arrayMove(session.exercises, oldIndex, newIndex));
   };
 
-  const ctaLabel = doneSets === 0 ? "Start Workout →" : doneSets < totalSets ? "Resume Workout →" : "Review & Finish ✓";
+  const empty = session.exercises.length === 0; // nothing to open yet: the main button adds the first exercise
+  const ctaLabel = empty ? "Add an exercise" : doneSets === 0 ? "Start Workout →" : doneSets < totalSets ? "Resume Workout →" : "Review & Finish ✓";
   const startCta = () => {
+    if (empty) return onAddExercise();
     const firstIncomplete = session.exercises.findIndex((ex) => ex.sets.some((s) => !s.done));
     onOpen(firstIncomplete >= 0 ? firstIncomplete : 0);
   };
@@ -162,7 +164,7 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
       </div>
 
       {visible.length === 0 && (
-        <div style={{ textAlign: "center", padding: "40px 0", color: C.muted, fontSize: 14 }}>No exercises match "{search}"</div>
+        <div style={{ textAlign: "center", padding: "40px 0", color: C.muted, fontSize: 14 }}>{empty ? "No exercises yet" : `No exercises match "${search}"`}</div>
       )}
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
