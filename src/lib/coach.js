@@ -3,67 +3,17 @@
 // detection on the big lifts, push/pull balance, weekly volume landmarks
 // (Renaissance Periodization MEV heuristic), and a grip-work check (a known
 // limiter on bench and deadlift for this lifter).
-import { setsForExercise, personalPercentile } from "./helpers";
+import { setsForExercise } from "./helpers";
+import { MUSCLES, MUSCLE_NAMES, muscleWork, setsByMuscle } from "./muscles.ts";
 
-// Rough muscle-group classifier for exercise names as they appear in Strong
-// exports. Only needs to be good enough for push/pull and volume grouping.
-export function muscleOf(name) {
-  const n = name.toLowerCase();
-  if (/squat|leg|calf|lunge|hack|hip|glute|deadlift/.test(n)) return "Legs";
-  if (/bench|chest|pec|press \(plate|decline press|incline chest|push up|dip|fly/.test(n)) return "Chest";
-  if (/row|pulldown|pull up|lat |shrug|back ext/.test(n)) return "Back";
-  if (/shoulder|deltoid|overhead|arnold|raise/.test(n)) return "Shoulders";
-  if (/curl|bicep/.test(n) && !/leg|wrist/.test(n)) return "Biceps";
-  if (/tricep|pushdown/.test(n)) return "Triceps";
-  if (/wrist|grip/.test(n)) return "Forearms";
-  if (/crunch|ab|plank/.test(n)) return "Core";
-  return "Other";
-}
+export { muscleOf } from "./muscles.ts";
 
 const avg = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
 const BIG_LIFTS = ["Squat (Barbell)", "Bench Press (Barbell)", "Deadlift (Barbell)"];
 
-// Groups shown on the Coach body map. "Back" and "Triceps" render on the
-// back-view silhouette; everything else on the front view.
-export const MUSCLE_GROUPS = ["Chest", "Back", "Shoulders", "Legs", "Biceps", "Triceps", "Forearms", "Core"];
-
-// For each muscle group, picks the most-frequently-logged exercise as its
-// benchmark lift ("most common workouts" per group), then reports how the
-// most recent e1RM sits within that lift's own personal historical range.
-export function muscleBenchmarks(workouts) {
-  const counts = {};
-  const groupOf = {};
-  workouts.forEach((w) =>
-    w.exercises.forEach((e) => {
-      counts[e.name] = (counts[e.name] || 0) + 1;
-      groupOf[e.name] = muscleOf(e.name);
-    })
-  );
-
-  const result = {};
-  MUSCLE_GROUPS.forEach((group) => {
-    const candidates = Object.keys(counts).filter((n) => groupOf[n] === group);
-    if (!candidates.length) { result[group] = null; return; }
-    const benchName = candidates.sort((a, b) => counts[b] - counts[a])[0];
-    const sessions = setsForExercise(workouts, benchName);
-    if (sessions.length < 2) { result[group] = { exercise: benchName, percentile: null, sessionCount: sessions.length }; return; }
-    const recent = sessions.slice(-4).map((s) => s.e1rm);
-    const prior = sessions.slice(-8, -4).map((s) => s.e1rm);
-    const trendPct = prior.length ? ((avg(recent) - avg(prior)) / avg(prior)) * 100 : null;
-    result[group] = {
-      exercise: benchName,
-      percentile: personalPercentile(sessions),
-      current: sessions[sessions.length - 1].e1rm,
-      sessionCount: sessions.length,
-      trendPct,
-    };
-  });
-  return result;
-}
-
 // Returns [{ lvl: "warn"|"good"|"info", name?, text }]
-export function analyzeCoach(workouts, activity = []) {
+export function analyzeCoach(workouts, activity = [], workOpts = {}) {
   const insights = [];
   const cutoff = Date.now() - 30 * 86400000;
   const recentWorkouts = workouts.filter((w) => new Date(w.date).getTime() > cutoff);
@@ -89,15 +39,15 @@ export function analyzeCoach(workouts, activity = []) {
   });
 
   // 2) Push/pull volume balance over the last 30 days.
-  const byMuscle = {};
+  // Each set counts once, by the main muscle it trains.
+  let push = 0, pull = 0;
   recentWorkouts.forEach((w) =>
     w.exercises.forEach((ex) => {
-      const m = muscleOf(ex.name);
-      byMuscle[m] = (byMuscle[m] || 0) + ex.sets.length;
+      const main = muscleWork(ex.name, workOpts)?.full ?? [];
+      if (main.some((m) => m === "chest" || m === "frontdelt" || m === "triceps")) push += ex.sets.length;
+      else if (main.some((m) => m === "upperback" || m === "lats" || m === "biceps")) pull += ex.sets.length;
     })
   );
-  const push = (byMuscle.Chest || 0) + (byMuscle.Shoulders || 0) + (byMuscle.Triceps || 0);
-  const pull = (byMuscle.Back || 0) + (byMuscle.Biceps || 0);
   if (push && pull) {
     const ratio = push / pull;
     if (ratio > 1.3) {
@@ -118,17 +68,15 @@ export function analyzeCoach(workouts, activity = []) {
     }
   }
 
-  // 3) Volume landmarks — flag muscles under ~8 hard sets/week (MEV ≈ 10/wk).
-  Object.entries(byMuscle).forEach(([m, total]) => {
-    if (m === "Other") return;
-    const perWeek = total / (30 / 7);
-    if (perWeek < 8) {
-      insights.push({
-        lvl: "warn", name: m,
-        text: `~${perWeek.toFixed(1)} sets/week — below the typical minimum effective volume (~10/wk) for continued hypertrophy at your training age.`,
-      });
-    }
-  });
+  // 3) Volume landmarks: one card for the lowest muscles under ~8 sets/week (half a set when a lift only helps).
+  const { muscles } = setsByMuscle(recentWorkouts, cutoff, workOpts);
+  const low = MUSCLES.map((m) => [m, muscles[m].total / (30 / 7)]).filter(([, perWeek]) => perWeek < 8).sort((a, b) => a[1] - b[1]);
+  if (low.length) {
+    insights.push({
+      lvl: "warn", name: "Least-trained muscles",
+      text: `${low.slice(0, 3).map(([m, n]) => `${MUSCLE_NAMES[m]} (${n.toFixed(1)} sets a week)`).join(", ")}. The usual minimum for growth is about 10 sets a week; ${low.length === 1 ? "this one is" : `${low.length} of ${MUSCLES.length} muscles are`} under 8.`,
+    });
+  }
 
   // 4) Grip/wrist work check.
   const gripWork = recentWorkouts.some((w) => w.exercises.some((e) => /wrist|grip/i.test(e.name)));
@@ -143,22 +91,6 @@ export function analyzeCoach(workouts, activity = []) {
   let freq = `${recentWorkouts.length} lifting sessions in the last 30 days (~${(recentWorkouts.length / 4.3).toFixed(1)}/week).`;
   if (recentActivity.length) freq += ` Apple Health adds ${recentActivity.length} cardio/activity sessions in the same window.`;
   insights.push({ lvl: "info", name: "Frequency", text: freq });
-
-  // 6) Muscle-group benchmark check — feeds the body map on this tab.
-  // Uses the most-logged exercise per muscle group and reports where the
-  // latest e1RM sits in that lift's own personal history (not population data).
-  const benchmarks = muscleBenchmarks(workouts);
-  Object.entries(benchmarks).forEach(([group, b]) => {
-    if (!b || b.percentile === null) return;
-    const lvl = b.percentile >= 70 ? "good" : b.percentile <= 35 ? "warn" : "info";
-    const trendTxt = b.trendPct !== null && !isNaN(b.trendPct)
-      ? ` Trending ${b.trendPct >= 0 ? "up" : "down"} ${Math.abs(b.trendPct).toFixed(1)}% over the last 4 sessions.`
-      : "";
-    insights.push({
-      lvl, name: group, key: `muscle-${group}`,
-      text: `Benchmark lift: ${b.exercise}. Currently at ${b.percentile}% of your personal all-time range (e1RM ≈ ${Math.round(b.current)}).${trendTxt}`,
-    });
-  });
 
   return insights;
 }

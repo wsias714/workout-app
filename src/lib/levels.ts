@@ -3,7 +3,7 @@
 import type { BodyWeight, Exam, ExamResult, Profile, Workout } from "../sync/types.ts";
 import { MUSCLES, muscleWork, type Muscle, type WorkOptions } from "./muscles.ts";
 import {
-  PEAK_AGE, convert, marksFor, place, roundUpTo, scoredMax, walkVo2, weightFor,
+  LEVEL_NAMES, PEAK_AGE, convert, marksFor, place, roundUpTo, scoredMax, walkVo2, weightFor,
   type LiftId, type Placed, type ScaleId, type Unit,
 } from "./standards.ts";
 
@@ -208,6 +208,9 @@ export function nextTarget(id: TestId, mark: Mark, scored: Scored, body: Body): 
   };
 }
 
+/** A rep test with nothing done yet reads "Not yet", not a level. */
+export const levelName = (s: Scored) => (s.score === 0 ? "Not yet" : LEVEL_NAMES[s.level]);
+
 /* ---- own trend, for machines and everything else ---- */
 
 export interface Trend {
@@ -296,4 +299,20 @@ export function closest(statuses: Record<Muscle, MuscleStatus>, count = 3) {
     else rows.set(s.test, { status: s, muscles: [s.muscle], target: s.target });
   }
   return [...rows.values()].sort((a, b) => a.target.share - b.target.share).slice(0, count);
+}
+
+/** The name to log a test under so it counts here. */
+export const LOG_AS: Partial<Record<TestId, string>> = {
+  bench: "Bench Press (Barbell)", squat: "Squat (Barbell)", deadlift: "Deadlift (Barbell)", press: "Overhead Press (Barbell)",
+  row: "Bent Over Row (Barbell)", hipthrust: "Hip Thrust (Barbell)", curl: "Bicep Curl (Barbell)", pullups: "Pull Up", dips: "Chest Dip",
+};
+
+/** What "About you" still needs before levels can show. */
+export function missingAnswers(body: Body): string[] {
+  const p = body.profile;
+  return [
+    !body.bodyweight.length && "body weight",
+    !p?.birthYear && p?.compare !== "peak" && "birth year",
+    !p?.table && "men's or women's table",
+  ].filter((x) => typeof x === "string");
 }

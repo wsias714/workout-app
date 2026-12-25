@@ -993,7 +993,7 @@ export default function App() {
           />
         )}
         {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} />}
-        {tab === "coach" && <CoachScreen workouts={workouts} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
+        {tab === "coach" && <CoachScreen workouts={workouts} meta={meta} setMeta={setMeta} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
         {tab === "routines" && <RoutinesScreen meta={meta} onStart={startSession} onDelete={deleteRoutine} onRename={renameRoutine} onLoadStarters={loadStarters} />}
       </div>
 
