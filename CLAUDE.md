@@ -8,7 +8,7 @@ Deploys to GitHub Pages from `main` (`.github/workflows/deploy.yml`). Work on a 
 
 ## Sync and data (added 2026-10-11)
 Read `docs/sync.md` before touching sync, merge or storage. Short version:
-- Phone data syncs to Dropbox `Apps/GymTracker/data.json`; merge is non-destructive (`src/sync/merge.ts`).
+- Phone data syncs to Dropbox `Apps/WadeGymTracker/data.json`; merge is non-destructive (`src/sync/merge.ts`).
 - Anything that deletes a workout or routine must also record a tombstone (`withTomb`); anything that edits a
   routine or settings must stamp `updated` / `settingsAt`. Otherwise sync can resurrect or lose it.
 - Body weight, profile and exams: edit only through `src/lib/bodyMeta.ts`; store raw results, never levels.
