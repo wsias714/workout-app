@@ -10,7 +10,7 @@ Dropbox folder `Apps/WadeGymTracker/` (a Dropbox "App folder": the app can reach
 
 | Path | Written by | Contents |
 |---|---|---|
-| `data.json` | the app | workouts, meta (routines, gyms, settings, tombstones), activity |
+| `data.json` | the app | workouts, meta (routines, gyms, settings, profile, body weight, exams, tombstones), activity |
 | `archive/<year>.json` | the app | full-detail workouts that were rolled up (cold storage) |
 | `backups/premigration-*.json` | the app, once per phone | safety copy before the first sync |
 | `backups/auto-YYYY-MM-DD.json` | the app, weekly | copy of the file about to be replaced |
@@ -28,10 +28,27 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
   `setAt` (ms): its numbers were changed in the routine editor or by a coach tweak. If that is later than the exercise's last
   logged session, the next workout starts at them; otherwise workouts start at last time's sets (`src/lib/prefill.ts`).
 - **settings:** the whole object, later `settingsAt` wins. **customExercises** by name, **gyms** by id.
+- **profile** (birth year, table, age or peak, exercises sorted by hand): one object, later `updated` wins whole.
+  Kept apart from `settings`, so a rest-timer edit on another phone can't undo it.
+- **bodyweight:** one entry a day (`bw_YYYY-MM-DD`), later `updated` wins. A delete beats entries up to its own time,
+  so the same day can be logged again.
+- **exams:** union by id. `results` merge per test, later `at` wins; `finished` and `bw` come from the later `updated`.
+  Deleting an exam is final. Clearing one result saves `value: null` with a new `at`, it is not removed.
 - **activity:** union by id. **activeGym:** per device, never synced.
 - A rolled-up ("compact") workout beats its full twin.
 - Strong CSV imports get deterministic ids, so importing the same CSV twice or on two phones can't duplicate.
 - Restore (JSON) merges back and never deletes.
+
+### Body levels and exam data
+- It lives inside `meta`: `parseData` drops any new top-level key. Edit it only through `src/lib/bodyMeta.ts`, which sets
+  the stamps. Only raw numbers are stored; levels are computed from `src/lib/standards.ts`, so fixing a table fixes history.
+- `profile`, `bodyweight`, `exams` and their tombstones are left out of the file while empty, and a missing field equals an empty one.
+- **An app copy older than 2026-12-25** knows none of this. It keeps the fields it first downloaded and, on its next sync,
+  writes that stale copy over newer entries and drops the two new tombstone kinds. Workouts and routines are not affected.
+  Any current copy puts everything back on its own next sync, because it still holds the newer entries. So reload the app
+  on every device after the update; the only way to lose something is wiping the updated phone before it syncs again.
+- To add another tombstone kind, extend `TOMB_KINDS` in `merge.ts`: merge, prune and the change check all use it.
+- Exams are never rolled up (five are about 8 KB).
 
 ## Size budget (`src/sync/archive.ts`)
 - `data.json`: stays under 1 MB (minified). Whole folder: under 25 MB. Settings shows both meters and warns at 70%.

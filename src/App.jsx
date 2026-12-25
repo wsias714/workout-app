@@ -1021,7 +1021,7 @@ export default function App() {
           />
         )}
         {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} />}
-        {tab === "coach" && <CoachScreen workouts={workouts} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
+        {tab === "coach" && <CoachScreen workouts={workouts} meta={meta} setMeta={setMeta} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
         {tab === "routines" && (routineDraft
           ? <RoutineEditor draft={routineDraft} gyms={meta.gyms} unit={U} increment={settings.increment} onChange={setRoutineDraft} onAddExercise={() => setPicker("routine")} onSave={saveRoutine} onCancel={() => setRoutineDraft(null)} />
           : <RoutinesScreen meta={meta} U={U} onStart={startSession} onDelete={deleteRoutine} onEdit={(r) => { editRoutine(r); window.scrollTo(0, 0); }} onCopy={setCopying} onLoadStarters={loadStarters} />)}
