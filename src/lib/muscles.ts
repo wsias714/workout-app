@@ -118,6 +118,8 @@ const FALLBACK: [RegExp, string, string][] = [
 
 const list = (s: string) => (s ? s.split(" ") : []) as Muscle[];
 const EXACT = new Map<string, Work>(TABLE.flatMap(([f, h, names]) => names.map((n) => [n, { full: list(f), half: list(h) }] as const)));
+/** Listed by name above, not placed by a fallback pattern. */
+export const inTable = (name: string) => EXACT.has(name);
 const isMuscle = (g: string): g is Muscle => (MUSCLES as readonly string[]).includes(g);
 
 /** A muscle group typed on a custom exercise ("Chest", "Back"...). "Other" and "Arms" say too little to place it. */

@@ -24,7 +24,9 @@ import { useSync } from "./sync/useSync.ts";
 import { applyTweak } from "./lib/routineTweak.ts";
 import { extendRest, startRest } from "./lib/restTimer.ts";
 import { completedExercises, restoreExercise, restoreSet, setCounts, uniqueName, unsavedNote } from "./lib/session.ts";
-import { adjust, currentMode, heaviestSet, planFor, refill, repeatExercises, setWeight } from "./lib/prefill.ts";
+import { adjust, currentMode, heaviestSet, lastWorkoutAt, planFor, refill, repeatExercises, setWeight } from "./lib/prefill.ts";
+import { addHomeGym, hasHomeGym, HOME_GYM } from "./lib/homeGym.ts";
+import { HomeGymGuide, HomeGymOffer } from "./components/HomeGym";
 import { draftExercise, saveDraft } from "./lib/routineEdit.ts";
 import { fixWorkout, newestWorkout } from "./lib/fixWorkout.ts";
 import { useWakeLock } from "./lib/useWakeLock";
@@ -432,8 +434,12 @@ export default function App() {
       if (!hasWeighted) return;
       map.set(e.name, { name: e.name, group: muscleOf(e.name), type: "barbell" });
     }));
+    // in a routine but never logged yet, like a program just added
+    meta.routines.forEach((r) => r.exercises.forEach((e) => {
+      if (!map.has(e.name)) map.set(e.name, { name: e.name, group: muscleOf(e.name), type: "barbell" });
+    }));
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [workouts, meta.customExercises]);
+  }, [workouts, meta.customExercises, meta.routines]);
 
   const settings = meta.settings;
   const U = settings.unit;
@@ -623,7 +629,7 @@ export default function App() {
     flash("Routine updated.");
   };
 
-  // Clone the most recent session (preferring this gym).
+  // Clone the most recent session at this gym.
   const repeatLast = () => {
     if (!lastWorkout) { flash("No past workout to repeat yet."); return; }
     startSession({
@@ -633,10 +639,11 @@ export default function App() {
     });
   };
 
-  const lastWorkout = useMemo(
-    () => workouts.find((w) => (w.gym || "main") === meta.activeGym) || workouts[0] || null,
-    [workouts, meta.activeGym]
-  );
+  const lastWorkout = useMemo(() => lastWorkoutAt(workouts, meta.activeGym), [workouts, meta.activeGym]);
+  const addHome = () => {
+    setMeta((m) => addHomeGym(m, Date.now()));
+    flash("Home Gym added.");
+  };
 
   const addExercise = (name) => {
     if (picker === "routine") {
@@ -943,7 +950,7 @@ export default function App() {
           ) : (
             <TodayHome
               meta={meta} setMeta={setMeta} workouts={workouts} sync={sync} lastWorkout={lastWorkout} gymName={gymName}
-              onSettings={() => setShowSettings(true)} onRepeatLast={repeatLast} onStart={startSession}
+              onSettings={() => setShowSettings(true)} onRepeatLast={repeatLast} onStart={startSession} onAddHome={addHome}
               onCSV={handleCSV} onRoutinesFile={importRoutines} onAppleHealth={importAppleHealth} onBackup={exportJSON} onRestore={importJSON}
             />
           ))}
@@ -1134,7 +1141,7 @@ const GymSwitch = ({ meta, setMeta }) => (
   <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
     {meta.gyms.map((g) => (
       <button key={g.id} onClick={() => setMeta((m) => ({ ...m, activeGym: g.id }))}
-        style={{ flex: 1, padding: "9px", borderRadius: 10, border: `1px solid ${meta.activeGym === g.id ? C.amber : C.line}`, background: meta.activeGym === g.id ? C.amberDim : C.surface, color: meta.activeGym === g.id ? C.amber : C.muted, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+        style={{ flex: 1, minHeight: 44, padding: "0 4px", borderRadius: 10, border: `1px solid ${meta.activeGym === g.id ? C.amber : C.line}`, background: meta.activeGym === g.id ? C.amberDim : C.surface, color: meta.activeGym === g.id ? C.amber : C.muted, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
         {g.name}
       </button>
     ))}
@@ -1142,7 +1149,7 @@ const GymSwitch = ({ meta, setMeta }) => (
 );
 
 function TodayHome({
-  meta, setMeta, workouts, sync, lastWorkout, gymName, onSettings, onRepeatLast, onStart,
+  meta, setMeta, workouts, sync, lastWorkout, gymName, onSettings, onRepeatLast, onStart, onAddHome,
   onCSV, onRoutinesFile, onAppleHealth, onBackup, onRestore,
 }) {
   const rs = meta.routines.filter((r) => (r.gym || "main") === meta.activeGym);
@@ -1159,6 +1166,8 @@ function TodayHome({
       </div>
 
       <GymSwitch meta={meta} setMeta={setMeta} />
+      {!hasHomeGym(meta) && <HomeGymOffer onAdd={onAddHome} />}
+      {meta.activeGym === HOME_GYM.id && <HomeGymGuide />}
 
       {/* Repeat last — auto-loads the most recent session here */}
       {lastWorkout && (

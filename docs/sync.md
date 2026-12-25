@@ -27,6 +27,8 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
 - **routines:** union by id, later `updated` wins; a delete beats any older edit. An exercise in a routine may carry
   `setAt` (ms): its numbers were changed in the routine editor or by a coach tweak. If that is later than the exercise's last
   logged session, the next workout starts at them; otherwise workouts start at last time's sets (`src/lib/prefill.ts`).
+- **Home Gym program** (`src/lib/homeGym.ts`): added only by a tap on Today, as gym `home` plus routines with fixed ids
+  (`home_...`), so two phones adding it leave one copy. Each routine is stamped `updated` at the tap, so it beats an earlier delete.
 - **settings:** the whole object, later `settingsAt` wins. **customExercises** by name, **gyms** by id.
 - **profile** (birth year, table, age or peak, exercises sorted by hand): one object, later `updated` wins whole.
   Kept apart from `settings`, so a rest-timer edit on another phone can't undo it.

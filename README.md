@@ -83,7 +83,7 @@ also moves history between devices).
 }
 ```
 
-- `gym`: `"main"` or `"hoa"` (unknown values fall back to Main Gym).
+- `gym`: `"main"`, `"hoa"` or, once added on Today, `"home"` (unknown values fall back to Main Gym).
 - `weight`: a number, or `0` to let the app auto-fill from your history on start.
 - Exercise `name` should match how it appears in your history when possible.
 

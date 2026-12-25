@@ -42,6 +42,9 @@ export function planFor(workouts: WorkoutLike[], re: RoutineExercise, gym: strin
   return { base, from: re.reps || re.weight ? "routine" : "none" };
 }
 
+/** The newest workout done at this gym; never another gym's, or repeating it would log it in the wrong place. */
+export const lastWorkoutAt = <W extends { gym?: string }>(newestFirst: W[], gym: string): W | null => newestFirst.find((w) => gymOf(w) === gym) ?? null;
+
 /** Repeat last: the workout's exercises, carrying numbers edited since in the routine it came from (same name and gym). */
 export function repeatExercises(w: WorkoutLike, routines: RoutineLike[]): RoutineExercise[] {
   const source = routines.find((r) => r.name === w.name && gymOf(r) === gymOf(w));
