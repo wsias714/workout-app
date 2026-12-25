@@ -6,13 +6,16 @@ import {
 import {
   Dumbbell, Plus, Minus, TrendingUp, History as HistoryIcon,
   ListChecks, Upload, Download, X, Search, Flame, Trash2,
-  Play, RotateCcw, Settings as SettingsIcon, Sparkles, Pencil, Brain, Heart, MoreHorizontal, ChevronLeft, MessageSquare,
+  Play, RotateCcw, Settings as SettingsIcon, Sparkles, Pencil, Copy, Brain, Heart, ChevronLeft, MessageSquare,
 } from "lucide-react";
 import { C, MONO, SANS } from "./lib/theme";
 import { uid, num, fmtDate, fmtShort, dayKey, setsForExercise } from "./lib/helpers";
 import WorkoutListScreen from "./components/WorkoutListScreen";
 import WorkoutDetailScreen from "./components/WorkoutDetailScreen";
-import RestBar from "./components/RestBar";
+import RestBar, { RestOver } from "./components/RestBar";
+import RoutineEditor, { numbersText } from "./components/RoutineEditor";
+import FixWorkoutScreen from "./components/FixWorkoutScreen";
+import { modeLabel } from "./components/ModePicker";
 import CoachScreen from "./components/CoachScreen";
 import { muscleOf } from "./lib/coach";
 import { prsByWorkout, prsFor } from "./lib/prs.ts";
@@ -21,6 +24,10 @@ import { useSync } from "./sync/useSync.ts";
 import { applyTweak } from "./lib/routineTweak.ts";
 import { extendRest, startRest } from "./lib/restTimer.ts";
 import { completedExercises, restoreExercise, restoreSet, setCounts, uniqueName, unsavedNote } from "./lib/session.ts";
+import { adjust, currentMode, heaviestSet, planFor, refill, repeatExercises, setWeight } from "./lib/prefill.ts";
+import { draftExercise, saveDraft } from "./lib/routineEdit.ts";
+import { fixWorkout, newestWorkout } from "./lib/fixWorkout.ts";
+import { useWakeLock } from "./lib/useWakeLock";
 import { yAxis } from "./lib/chartAxis.ts";
 import { useCoachReview } from "./sync/useCoachReview.ts";
 import { useCoachQuestions } from "./sync/useCoachQuestions.ts";
@@ -339,18 +346,22 @@ export default function App() {
   const [session, setSession] = useState(null); // {name, type, startedAt, exercises:[{id,name,sets:[{weight,reps,done}]}]}
   const [workoutScreen, setWorkoutScreen] = useState("list"); // "list" | "detail"
   const [exIdx, setExIdx] = useState(0);
-  const [picker, setPicker] = useState(false);
+  const [picker, setPicker] = useState(null); // which list the exercise picker adds to: "session" | "routine"
   const [pickerQ, setPickerQ] = useState("");
   const [toast, setToast] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [pendingRoutine, setPendingRoutine] = useState(null);
   const [pendingFinish, setPendingFinish] = useState(null);
-  const [pendingStart, setPendingStart] = useState(null); // {routine, mode} waiting on "replace the workout in progress?"
+  const [pendingStart, setPendingStart] = useState(null); // {routine} waiting on "replace the workout in progress?"
   const [askRoutine, setAskRoutine] = useState(null); // the saved routine this session came from: update it, or save a new one?
+  const [routineDraft, setRoutineDraft] = useState(null); // open routine editor; lives here so switching tabs keeps it
+  const [copying, setCopying] = useState(null); // routine waiting on "copy to which gym?"
+  const [fixing, setFixing] = useState(null); // {id, exercises}: open "Fix workout" editor
   const [undo, setUndo] = useState(null); // {msg, run}: the last removal, for a few seconds
 
   // rest timer
   const [rest, setRest] = useState(null); // see lib/restTimer.ts; RestBar does the counting
+  const [restOver, setRestOver] = useState(false);
+  useWakeLock(!!rest);
 
   /* load */
   useEffect(() => {
@@ -377,6 +388,9 @@ export default function App() {
   useEffect(() => { if (loaded.current) saveKey("gym:meta", meta); }, [meta]);
   useEffect(() => { if (loaded.current) saveKey("gym:activity", activity); }, [activity]);
   useEffect(() => { if (loaded.current) saveKey("gym:session", session ? { session, exIdx } : null); }, [session, exIdx]);
+
+  // each exercise opens at its top, wherever the list was scrolled to
+  useEffect(() => { if (workoutScreen === "detail") window.scrollTo(0, 0); }, [workoutScreen, exIdx]);
 
   useEffect(() => {
     if (!undo) return;
@@ -564,67 +578,59 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  const buildSession = (routine, mode = "normal") => {
-    const exercises = (routine?.exercises || []).map((re) => {
-      const target = suggestTarget(workouts, re.name, settings);
-      const n = re.sets || target?.sets || 3;
-      // "seed" is what a normal session would start at (progression already applied)
-      const seed = re.weight || target?.weight || 0;
-      let weight = seed;
-      let reps = re.reps || target?.reps || settings.repLow;
-      if (mode === "push") {
-        // heavy day: one increment above the normal seed, bottom of the rep range
-        weight = seed + settings.increment;
-        reps = settings.repLow;
-      } else if (mode === "reset") {
-        // deload: back off two increments, top of the rep range
-        weight = Math.max(seed - settings.increment * 2, 0);
-        reps = settings.repHigh;
-      }
-      return { id: uid(), name: re.name, sets: Array.from({ length: n }, () => ({ weight, reps, done: false })) };
-    });
+  const planOf = (re, gym) => planFor(workouts, re, gym, settings.repLow);
+  // `plan` is where the sets started, so "Same / + Weight / + Reps" can go back to it. Never saved with the workout.
+  const sessionExercise = (re, gym, mode = "same") => {
+    const plan = planOf(re, gym);
+    return { id: uid(), name: re.name, plan, sets: adjust(plan.base, mode, settings.increment).map((s) => ({ ...s, done: false })) };
+  };
+
+  const buildSession = (routine) => {
+    const gym = routine?.gym || meta.activeGym;
     return {
       name: routine?.name || "Quick Session",
-      type: mode,
+      type: "same",
       startedAt: Date.now(),
       routine: !!routine,
       routineId: routine?.id || null,
-      gym: routine?.gym || meta.activeGym,
-      exercises,
+      gym,
+      exercises: (routine?.exercises || []).map((re) => sessionExercise(re, gym)),
     };
   };
 
   // replace: the lifter has said the workout in progress can go
-  const startSession = (routine, mode = "normal", replace = false) => {
-    setPendingRoutine(null);
-    if (!replace && setCounts(session).done > 0) { setPendingStart({ routine, mode }); return; }
+  const startSession = (routine, replace = false) => {
+    if (!replace && setCounts(session).done > 0) { setPendingStart({ routine }); return; }
     setPendingStart(null);
     setUndo(null);
     setRest(null);
-    const sessionData = buildSession(routine, mode);
-    setSession(sessionData);
+    setSession(buildSession(routine));
     setWorkoutScreen("list");
     setExIdx(0);
     setTab("today");
+    window.scrollTo(0, 0);
   };
+
+  // a workout started before this version has no plan saved
+  const exPlan = (ex) => ex.plan || planOf({ name: ex.name, sets: ex.sets.length }, session.gym || "main");
+  const startMode = (mode) =>
+    setSession((s) => ({ ...s, type: mode, exercises: s.exercises.map((e) => ({ ...e, sets: refill(e.sets, exPlan(e).base, mode, settings.increment) })) }));
+  const exerciseMode = (ei, mode) =>
+    setSession((s) => ({ ...s, exercises: s.exercises.map((e, i) => (i === ei ? { ...e, sets: refill(e.sets, exPlan(e).base, mode, settings.increment, true) } : e)) }));
 
   const applyCoachTweak = (t) => {
     setMeta((m) => ({ ...m, routines: applyTweak(m.routines, t, Date.now()) }));
     flash("Routine updated.");
   };
 
-  const openRoutinePicker = (routine) => setPendingRoutine(routine);
-
-  // Auto-load last workout: clone the most recent session (preferring this gym),
-  // with weights/reps advanced by the progression engine.
+  // Clone the most recent session (preferring this gym).
   const repeatLast = () => {
-    const last = workouts.find((w) => (w.gym || "main") === meta.activeGym) || workouts[0];
-    if (!last) { flash("No past workout to repeat yet."); return; }
+    if (!lastWorkout) { flash("No past workout to repeat yet."); return; }
     startSession({
-      name: last.name,
-      gym: last.gym || meta.activeGym,
-      exercises: last.exercises.map((e) => ({ name: e.name, sets: e.sets.length })),
-    }, "normal");
+      name: lastWorkout.name,
+      gym: lastWorkout.gym || meta.activeGym,
+      exercises: repeatExercises(lastWorkout, meta.routines),
+    });
   };
 
   const lastWorkout = useMemo(
@@ -633,15 +639,14 @@ export default function App() {
   );
 
   const addExercise = (name) => {
-    const target = suggestTarget(workouts, name, settings);
-    const n = target?.sets || 3;
-    const weight = target?.weight ?? 0;
-    const reps = target?.reps ?? settings.repLow;
-    setSession((s) => ({
-      ...s,
-      exercises: [...s.exercises, { id: uid(), name, sets: Array.from({ length: n }, () => ({ weight, reps, done: false })) }],
-    }));
-    setPicker(false);
+    if (picker === "routine") {
+      const { base } = planOf({ name }, routineDraft.gym);
+      const top = heaviestSet(base);
+      setRoutineDraft((d) => ({ ...d, exercises: [...d.exercises, draftExercise({ name, sets: base.length, reps: top.reps, weight: top.weight }, uid())] }));
+    } else {
+      setSession((s) => ({ ...s, exercises: [...s.exercises, sessionExercise({ name }, s.gym || "main", s.type)] }));
+    }
+    setPicker(null);
     setPickerQ("");
   };
 
@@ -680,6 +685,9 @@ export default function App() {
       return { ...s, exercises: ex };
     });
 
+  const changeWeight = (ei, si, weight, was) =>
+    setSession((s) => ({ ...s, exercises: s.exercises.map((e, i) => (i === ei ? { ...e, sets: setWeight(e.sets, si, weight, was) } : e)) }));
+
   const completeSet = (ei, si) => {
     const set = session.exercises[ei].sets[si];
     if (set.done) {
@@ -687,6 +695,7 @@ export default function App() {
       setRest((r) => (r && r.by === set.doneAt ? null : r));
       return;
     }
+    setRestOver(false);
     const next = startRest(settings.restDefault, Date.now());
     updateSet(ei, si, { done: true, doneAt: next.by });
     setRest(next);
@@ -747,6 +756,7 @@ export default function App() {
     setUndo(null);
     setPendingFinish(null);
     setOpenWorkoutId(null);
+    setFixing(null);
     flash("Workout saved.");
     setTab("history");
   };
@@ -759,12 +769,11 @@ export default function App() {
     setUndo({ msg: `Discarded ${session.name}.`, run: () => { setSession(session); setRest(rest); } });
   };
 
-  const sessionAsRoutine = () => session.exercises.map((e) => ({
-    name: e.name,
-    sets: e.sets.length,
-    reps: e.sets[0]?.reps || settings.repLow,
-    weight: e.sets[0]?.weight || 0,
-  }));
+  // One entry per exercise: its set count and its heaviest set.
+  const asRoutine = (exercises) => exercises.map((e) => {
+    const top = heaviestSet(e.sets);
+    return { name: e.name, sets: e.n || e.sets.length, reps: top.reps || settings.repLow, weight: top.weight };
+  });
 
   const saveAsRoutine = () => {
     const source = session.routineId && meta.routines.find((r) => r.id === session.routineId);
@@ -774,14 +783,14 @@ export default function App() {
   };
 
   const updateSourceRoutine = () => {
-    const exercises = sessionAsRoutine();
+    const exercises = asRoutine(session.exercises);
     setMeta((m) => ({ ...m, routines: m.routines.map((r) => (r.id === askRoutine.id ? { ...r, exercises, updated: Date.now() } : r)) }));
     setAskRoutine(null);
     flash(`Updated "${askRoutine.name}".`);
   };
 
   const saveAsNewRoutine = () => {
-    const exercises = sessionAsRoutine();
+    const exercises = asRoutine(session.exercises);
     const name = newRoutineName();
     setMeta((m) => ({ ...m, routines: [...m.routines, { id: uid(), gym: session.gym || m.activeGym, name, exercises, updated: Date.now() }] }));
     setAskRoutine(null);
@@ -790,17 +799,10 @@ export default function App() {
   const newRoutineName = () =>
     uniqueName(session.name === "Quick Session" ? `Routine ${meta.routines.length + 1}` : session.name, meta.routines.map((r) => r.name));
 
-  // Turn a logged workout into a saved routine: one entry per exercise, using
-  // its set count and the first set's reps/weight (same shape as saveAsRoutine).
   const saveWorkoutAsRoutine = (w) => {
-    const exercises = w.exercises.map((e) => ({
-      name: e.name,
-      sets: e.sets.length,
-      reps: e.sets[0]?.reps || settings.repLow,
-      weight: e.sets[0]?.weight || 0,
-    }));
-    setMeta((m) => ({ ...m, routines: [...m.routines, { id: uid(), gym: w.gym || m.activeGym, name: w.name, exercises, updated: Date.now() }] }));
-    flash(`Saved "${w.name}" as a routine.`);
+    const name = uniqueName(w.name, meta.routines.map((r) => r.name));
+    setMeta((m) => ({ ...m, routines: [...m.routines, { id: uid(), gym: w.gym || m.activeGym, name, exercises: asRoutine(w.exercises), updated: Date.now() }] }));
+    flash(`Saved "${name}" as a routine.`);
   };
 
   const deleteWorkout = (w) => {
@@ -808,13 +810,39 @@ export default function App() {
     setWorkouts((prev) => prev.filter((x) => x.id !== w.id));
     setMeta((m) => withTomb(m, "workouts", w.id, Date.now()));
     setOpenWorkoutId(null);
+    setFixing(null);
   };
+  const saveFix = () => {
+    const out = fixWorkout(libRef.current, fixing.id, fixing.exercises, Date.now());
+    if (out) {
+      applyLib((cur) => ({ ...cur, workouts: out.workouts, meta: out.meta }));
+      setOpenWorkoutId(out.id);
+      flash("Workout fixed.");
+    } else {
+      setOpenWorkoutId(null);
+      flash("That workout changed on another device. Nothing saved.");
+    }
+    setFixing(null);
+  };
+
   const deleteRoutine = (r) => {
     if (!window.confirm(`Delete routine "${r.name}"?`)) return;
     setMeta((m) => withTomb({ ...m, routines: m.routines.filter((x) => x.id !== r.id) }, "routines", r.id, Date.now()));
   };
-  const renameRoutine = (id, name) =>
-    setMeta((m) => ({ ...m, routines: m.routines.map((r) => (r.id === id ? { ...r, name, updated: Date.now() } : r)) }));
+  const editRoutine = (r) => setRoutineDraft(r
+    ? { id: r.id, name: r.name, gym: r.gym || "main", isNew: false, exercises: r.exercises.map((e) => draftExercise(e, uid())) }
+    : { id: uid(), name: "", gym: meta.activeGym, isNew: true, exercises: [] });
+  const saveRoutine = () => {
+    setMeta((m) => ({ ...m, routines: saveDraft(m.routines, routineDraft, Date.now()) }));
+    setRoutineDraft(null);
+    flash(`Saved "${routineDraft.name.trim()}".`);
+  };
+  const copyRoutine = (r, gym) => {
+    const name = uniqueName(r.name, meta.routines.filter((x) => (x.gym || "main") === gym).map((x) => x.name));
+    setMeta((m) => ({ ...m, routines: [...m.routines, { ...r, id: uid(), gym, name, updated: Date.now() }] }));
+    setCopying(null);
+    flash(`Copied to ${gymName(gym)}.`);
+  };
 
   /* ------------------------------ screens -------------------------------- */
   if (loading)
@@ -826,6 +854,8 @@ export default function App() {
       </Shell>
     );
 
+  const fixed = fixing && workouts.find((w) => w.id === fixing.id);
+  const barAbove = (tab === "history" && fixed) || (tab === "routines" && routineDraft); // an editor's fixed Save / Cancel
   const onSessionList = tab === "today" && session && workoutScreen === "list";
 
   return (
@@ -838,15 +868,16 @@ export default function App() {
       )}
 
       {/* undo and rest timer, stacked above the bottom nav (and above the session list's fixed button) */}
-      {(undo || rest) && (
-        <div style={{ position: "fixed", bottom: `calc(${onSessionList ? 126 : 70}px + env(safe-area-inset-bottom))`, left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 40, display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none" }}>
+      {(undo || rest || restOver) && (
+        <div style={{ position: "fixed", bottom: `calc(${onSessionList ? 126 : barAbove ? 122 : 70}px + env(safe-area-inset-bottom))`, left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 40, display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none" }}>
           {undo && (
             <div role="status" style={{ pointerEvents: "auto", background: C.ink, color: C.onAccent, borderRadius: 14, padding: "6px 6px 6px 14px", display: "flex", alignItems: "center", gap: 12, fontSize: 13 }}>
               <span style={{ flex: 1 }}>{undo.msg}</span>
               <button onClick={() => { undo.run(); setUndo(null); setTab("today"); }} style={{ background: "transparent", border: "none", color: C.onAccent, fontSize: 14, fontWeight: 700, textDecoration: "underline", cursor: "pointer", minHeight: 40, padding: "0 12px" }}>Undo</button>
             </div>
           )}
-          {rest && <div style={{ pointerEvents: "auto" }}><RestBar rest={rest} onExtend={() => setRest((r) => r && extendRest(r))} onStop={() => setRest(null)} /></div>}
+          {rest && <div style={{ pointerEvents: "auto" }}><RestBar rest={rest} onExtend={() => setRest((r) => r && extendRest(r))} onStop={() => setRest(null)} onEnd={() => { setRest(null); setRestOver(true); }} /></div>}
+          {restOver && !rest && <div style={{ pointerEvents: "auto" }}><RestOver onClose={() => setRestOver(false)} /></div>}
         </div>
       )}
 
@@ -860,7 +891,7 @@ export default function App() {
         </div>
       )}
 
-      <div style={{ padding: `calc(16px + env(safe-area-inset-top)) 16px ${92 + (rest ? 68 : 0) + (undo ? 68 : 0)}px` }}>
+      <div style={{ padding: `calc(16px + env(safe-area-inset-top)) 16px ${92 + (rest || restOver ? 68 : 0) + (undo ? 68 : 0)}px` }}>
         {sync.expired && (
           <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, background: C.surface, border: `1px solid ${C.bad}`, borderRadius: 12, padding: 12, margin: `${tab === "today" ? 0 : 44}px 0 12px`, fontSize: 13, color: C.ink }}>
             <span style={{ flex: 1 }}>Dropbox sign-in expired. Your workouts are saved on this phone and will sync after you reconnect.</span>
@@ -877,7 +908,11 @@ export default function App() {
                 onOpen={(ei) => { setExIdx(ei); setWorkoutScreen("detail"); }}
                 onReorder={reorderExercises}
                 onRemoveExercise={removeExercise}
-                onAddExercise={() => setPicker(true)}
+                onAddExercise={() => setPicker("session")}
+                mode={currentMode(session.exercises.map((e) => ({ sets: e.sets, base: exPlan(e).base })), ["same", "weight", "reps", "lighter"], settings.increment)}
+                onMode={startMode}
+                fromRoutine={session.exercises.filter((e) => exPlan(e).from === "routine").map((e) => e.name)}
+                noWeights={session.exercises.every((e) => exPlan(e).base.every((s) => !s.weight))}
                 onSaveAsRoutine={saveAsRoutine}
                 onDiscard={discardSession}
                 onFinish={finishSession}
@@ -888,6 +923,13 @@ export default function App() {
                 workouts={workouts}
                 exIdx={exIdx}
                 catalog={catalog}
+                unit={U}
+                increment={settings.increment}
+                plan={exPlan(session.exercises[exIdx])}
+                mode={currentMode([{ sets: session.exercises[exIdx].sets, base: exPlan(session.exercises[exIdx]).base }], ["same", "weight", "reps"], settings.increment, true)}
+                onMode={exerciseMode}
+                gymName={gymName}
+                onSetWeight={changeWeight}
                 onUpdateSet={updateSet}
                 onToggleSet={completeSet}
                 onRemoveSet={removeSetRow}
@@ -901,30 +943,10 @@ export default function App() {
           ) : (
             <TodayHome
               meta={meta} setMeta={setMeta} workouts={workouts} sync={sync} lastWorkout={lastWorkout} gymName={gymName}
-              onSettings={() => setShowSettings(true)} onRepeatLast={repeatLast} onStart={startSession} onPickMode={openRoutinePicker}
+              onSettings={() => setShowSettings(true)} onRepeatLast={repeatLast} onStart={startSession}
               onCSV={handleCSV} onRoutinesFile={importRoutines} onAppleHealth={importAppleHealth} onBackup={exportJSON} onRestore={importJSON}
             />
           ))}
-        {pendingRoutine && (
-          <Sheet onClose={() => setPendingRoutine(null)} title="Routine mode">
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ color: C.muted, fontSize: 13 }}>Pick how you'd like this routine to start.</div>
-              {[
-                ["normal", "Normal", "Standard progression"],
-                ["push", "Push", "Heavy day — add weight, lower reps"],
-                ["reset", "Reset", "Deload — back off weight, higher reps"],
-              ].map(([id, label, desc]) => (
-                <button key={id} onClick={() => startSession(pendingRoutine, id)} style={{ ...ghostBtn, justifyContent: "space-between", padding: "14px 16px", borderRadius: 14, textAlign: "left" }}>
-                  <div>
-                    <div style={{ color: C.ink, fontSize: 15, fontWeight: 700 }}>{label}</div>
-                    <div style={{ color: C.muted, fontSize: 12, marginTop: 2 }}>{desc}</div>
-                  </div>
-                  <span style={{ color: C.amber, fontWeight: 700, fontSize: 13 }}>Select</span>
-                </button>
-              ))}
-            </div>
-          </Sheet>
-        )}
         {pendingStart && session && (
           <Sheet onClose={() => setPendingStart(null)} title="Workout in progress">
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -933,7 +955,7 @@ export default function App() {
               </div>
               <button onClick={() => { setPendingStart(null); setTab("today"); }} style={primaryBtn}>Keep going with {session.name}</button>
               <button onClick={() => { setPendingStart(null); finishSession(); }} style={sheetBtn}>Finish and save it</button>
-              <button onClick={() => startSession(pendingStart.routine, pendingStart.mode, true)} style={{ ...sheetBtn, color: C.bad }}>
+              <button onClick={() => startSession(pendingStart.routine, true)} style={{ ...sheetBtn, color: C.bad }}>
                 Discard it and start {pendingStart.routine?.name || "an empty workout"}
               </button>
             </div>
@@ -942,7 +964,7 @@ export default function App() {
         {askRoutine && session && (
           <Sheet onClose={() => setAskRoutine(null)} title="Save as routine">
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ color: C.muted, fontSize: 13 }}>This workout started from {askRoutine.name}. Update it with today's exercises, sets and weights, or keep it and save a new one?</div>
+              <div style={{ color: C.muted, fontSize: 13 }}>This workout started from {askRoutine.name}. Update it with today's exercises, set counts and heaviest weights, or keep it and save a new one?</div>
               <button onClick={updateSourceRoutine} style={primaryBtn}>Update {askRoutine.name}</button>
               <button onClick={saveAsNewRoutine} style={sheetBtn}>Save as new: {newRoutineName()}</button>
               <button onClick={() => setAskRoutine(null)} style={sheetBtn}>Cancel</button>
@@ -957,7 +979,7 @@ export default function App() {
               <div style={{ background: C.surface2, borderRadius: 16, padding: 14 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
                   <div style={{ fontSize: 15, fontWeight: 700 }}>{pendingFinish.session.name}</div>
-                  <div style={{ color: C.muted, fontSize: 12 }}>{pendingFinish.session.type?.toUpperCase()}</div>
+                  <div style={{ color: C.muted, fontSize: 12 }}>{pendingFinish.session.type !== "same" && modeLabel[pendingFinish.session.type]}</div>
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
                   <Stat label="Sets" value={pendingFinish.summary.totalSets} />
@@ -986,20 +1008,36 @@ export default function App() {
             </div>
           </Sheet>
         )}
-        {tab === "history" && (
+        {tab === "history" && fixed && (
+          <FixWorkoutScreen
+            workout={fixed} exercises={fixing.exercises} unit={U} onChange={(exercises) => setFixing({ ...fixing, exercises })}
+            onSave={saveFix} onCancel={() => { setFixing(null); setOpenWorkoutId(fixed.id); }} onDelete={() => deleteWorkout(fixed)}
+          />
+        )}
+        {tab === "history" && !fixed && (
           <HistoryScreen
             workouts={workouts} activity={activity} gymName={gymName} U={U} openWorkoutId={openWorkoutId} setOpenWorkoutId={setOpenWorkoutId}
-            onDelete={deleteWorkout} onSaveAsRoutine={saveWorkoutAsRoutine}
+            onDelete={deleteWorkout} onSaveAsRoutine={saveWorkoutAsRoutine} onFix={(w) => { setFixing({ id: w.id, exercises: w.exercises }); window.scrollTo(0, 0); }}
           />
         )}
         {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} />}
         {tab === "coach" && <CoachScreen workouts={workouts} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
-        {tab === "routines" && <RoutinesScreen meta={meta} onStart={startSession} onDelete={deleteRoutine} onRename={renameRoutine} onLoadStarters={loadStarters} />}
+        {tab === "routines" && (routineDraft
+          ? <RoutineEditor draft={routineDraft} gyms={meta.gyms} unit={U} increment={settings.increment} onChange={setRoutineDraft} onAddExercise={() => setPicker("routine")} onSave={saveRoutine} onCancel={() => setRoutineDraft(null)} />
+          : <RoutinesScreen meta={meta} U={U} onStart={startSession} onDelete={deleteRoutine} onEdit={(r) => { editRoutine(r); window.scrollTo(0, 0); }} onCopy={setCopying} onLoadStarters={loadStarters} />)}
+        {copying && (
+          <Sheet onClose={() => setCopying(null)} title={`Copy ${copying.name} to`}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {meta.gyms.map((g) => <button key={g.id} onClick={() => copyRoutine(copying, g.id)} style={sheetBtn}>{g.name}</button>)}
+              <div style={{ color: C.muted, fontSize: 12 }}>To move it instead, tap Edit and change its gym.</div>
+            </div>
+          </Sheet>
+        )}
       </div>
 
       {/* exercise picker */}
       {picker && (
-        <Sheet onClose={() => setPicker(false)} title="Add exercise">
+        <Sheet onClose={() => setPicker(null)} title="Add exercise">
           <div style={{ display: "flex", alignItems: "center", gap: 8, background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 12, padding: "8px 12px", marginBottom: 12 }}>
             <Search size={16} color={C.muted} />
             <input
@@ -1104,7 +1142,7 @@ const GymSwitch = ({ meta, setMeta }) => (
 );
 
 function TodayHome({
-  meta, setMeta, workouts, sync, lastWorkout, gymName, onSettings, onRepeatLast, onStart, onPickMode,
+  meta, setMeta, workouts, sync, lastWorkout, gymName, onSettings, onRepeatLast, onStart,
   onCSV, onRoutinesFile, onAppleHealth, onBackup, onRestore,
 }) {
   const rs = meta.routines.filter((r) => (r.gym || "main") === meta.activeGym);
@@ -1122,7 +1160,7 @@ function TodayHome({
 
       <GymSwitch meta={meta} setMeta={setMeta} />
 
-      {/* Repeat last — auto-loads the most recent session here, progressed */}
+      {/* Repeat last — auto-loads the most recent session here */}
       {lastWorkout && (
         <button onClick={onRepeatLast} style={primaryBtn}>
           <RotateCcw size={18} /> Repeat last: {lastWorkout.name}
@@ -1142,18 +1180,7 @@ function TodayHome({
                 </div>
                 <div style={{ color: C.muted, fontSize: 12 }}>{r.exercises.map((e) => e.name).join(" · ")}</div>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                {/* span, not button — the card itself is already a button */}
-                <span
-                  role="button"
-                  aria-label={`Start ${r.name} in push or reset mode`}
-                  onClick={(e) => { e.stopPropagation(); onPickMode(r); }}
-                  style={{ padding: 10, display: "inline-flex", borderRadius: 10, color: C.muted }}
-                >
-                  <MoreHorizontal size={18} />
-                </span>
-                <Play size={18} color={C.amber} />
-              </div>
+              <Play size={18} color={C.amber} style={{ flexShrink: 0 }} />
             </button>
           ))}
         </>
@@ -1190,7 +1217,7 @@ function TodayHome({
   );
 }
 
-function HistoryScreen({ workouts, activity, gymName, U, openWorkoutId, setOpenWorkoutId, onDelete, onSaveAsRoutine }) {
+function HistoryScreen({ workouts, activity, gymName, U, openWorkoutId, setOpenWorkoutId, onDelete, onSaveAsRoutine, onFix }) {
   const [showAllActivity, setShowAllActivity] = useState(false);
   const prettyType = (t) => t.replace(/([a-z])([A-Z])/g, "$1 $2");
   const shownActivity = showAllActivity ? activity.slice(0, 50) : activity.slice(0, 5);
@@ -1235,6 +1262,9 @@ function HistoryScreen({ workouts, activity, gymName, U, openWorkoutId, setOpenW
             ))}
           </div>
         ))}
+        {!open.compact && open.id === newestWorkout(workouts).id && (
+          <button onClick={() => onFix(open)} style={{ ...sheetBtn, width: "100%", marginBottom: 8 }}><Pencil size={16} />Fix this workout</button>
+        )}
         <button onClick={() => onSaveAsRoutine(open)} style={primaryBtn}><ListChecks size={16} />Save as routine</button>
       </div>
     );
@@ -1457,61 +1487,30 @@ function ProgressScreen({ workouts, meta, settings, U }) {
   );
 }
 
-function RoutinesScreen({ meta, onStart, onDelete, onRename, onLoadStarters }) {
-  const [editingRoutineId, setEditingRoutineId] = useState(null);
-  const [editingName, setEditingName] = useState("");
-  const RoutineCard = (r) => {
-    const isEditing = editingRoutineId === r.id;
-    return (
-      <div key={r.id} style={{ ...cardStatic, marginBottom: 10 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-          {isEditing ? (
-            <input
-              autoFocus
-              value={editingName}
-              onChange={(e) => setEditingName(e.target.value)}
-              onBlur={() => {
-                const name = editingName.trim();
-                if (name) onRename(r.id, name);
-                setEditingRoutineId(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") e.currentTarget.blur();
-                if (e.key === "Escape") setEditingRoutineId(null);
-              }}
-              style={{
-                flex: 1, fontSize: 15, fontWeight: 600, color: C.ink, background: "transparent",
-                border: "none", borderBottom: `1.5px solid ${C.amber}`, outline: "none", padding: "2px 0",
-              }}
-            />
-          ) : (
-            <div
-              onClick={() => { setEditingRoutineId(r.id); setEditingName(r.name); }}
-              style={{ color: C.ink, fontSize: 15, fontWeight: 600, cursor: "text", display: "flex", alignItems: "center", gap: 6 }}
-            >
-              {r.name}
-              <Pencil size={11} color={C.muted} />
-            </div>
-          )}
-          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-            <button onClick={() => onStart(r)} style={{ ...miniBtn, color: C.amber, borderColor: C.amber }}><Play size={14} /></button>
-            <button onClick={() => onDelete(r)} style={miniBtn}><Trash2 size={14} /></button>
+function RoutinesScreen({ meta, U, onStart, onDelete, onEdit, onCopy, onLoadStarters }) {
+  const RoutineCard = (r) => (
+    <div key={r.id} style={{ ...cardStatic, marginBottom: 10 }}>
+      <div style={{ color: C.ink, fontSize: 15, fontWeight: 600 }}>{r.name}</div>
+      <div style={{ margin: "6px 0 10px" }}>
+        {r.exercises.map((e, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "4px 0", color: C.muted, fontSize: 13 }}>
+            <span style={{ color: C.ink }}>{e.name}</span>
+            <span style={{ fontFamily: MONO, whiteSpace: "nowrap" }}>{numbersText(e, U)}</span>
           </div>
-        </div>
-        <div style={{ marginTop: 8 }}>
-          {r.exercises.map((e, i) => (
-            <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", color: C.muted, fontSize: 13 }}>
-              <span style={{ color: C.ink }}>{e.name}</span>
-              <span style={{ fontFamily: MONO }}>{e.sets}×{e.reps}</span>
-            </div>
-          ))}
-        </div>
+        ))}
       </div>
-    );
-  };
+      <div style={{ display: "flex", gap: 8 }}>
+        <button onClick={() => onStart(r)} style={{ ...cardBtn, color: C.amber, borderColor: C.amber }}><Play size={14} />Start</button>
+        <button onClick={() => onEdit(r)} style={cardBtn}><Pencil size={14} />Edit</button>
+        <button onClick={() => onCopy(r)} style={cardBtn}><Copy size={14} />Copy</button>
+        <button onClick={() => onDelete(r)} style={{ ...cardBtn, flex: "0 0 44px" }} aria-label={`Delete ${r.name}`}><Trash2 size={14} /></button>
+      </div>
+    </div>
+  );
   return (
     <div>
       <Header title="Routines" sub={`${meta.routines.length} saved`} />
+      <button onClick={() => onEdit(null)} style={{ ...sheetBtn, width: "100%" }}><Plus size={16} />New routine</button>
       {meta.routines.length === 0 && (
         <div style={emptyBox}>
           <div style={{ color: C.ink, fontWeight: 600 }}>No routines yet</div>
@@ -1529,9 +1528,11 @@ function RoutinesScreen({ meta, onStart, onDelete, onRename, onLoadStarters }) {
           </div>
         );
       })}
-      <div style={{ color: C.muted, fontSize: 12, marginTop: 8 }}>
-        To edit a routine: start it, adjust exercises in the session, then “Save as routine.”
-      </div>
+      {meta.routines.length > 0 && (
+        <div style={{ color: C.muted, fontSize: 12, marginTop: 8, lineHeight: 1.5 }}>
+          Workouts start at what you lifted last time. Change an exercise's numbers here and the next workout starts at those instead.
+        </div>
+      )}
     </div>
   );
 }
@@ -1583,6 +1584,7 @@ function FileButton({ label, accept, onFile, icon: Icon = Upload, style }) {
 const primaryBtn = { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: C.amber, color: C.onAccent, border: "none", borderRadius: 16, padding: "14px", fontSize: 15, fontWeight: 700, cursor: "pointer", margin: "4px 0", boxShadow: "0 2px 8px rgba(37,99,235,.22)" };
 const ghostBtn = { display: "flex", alignItems: "center", gap: 6, background: C.surface, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 12, padding: "10px 14px", fontSize: 13, cursor: "pointer" };
 const sheetBtn = { ...ghostBtn, justifyContent: "center", padding: "13px", borderRadius: 14, fontSize: 14, fontWeight: 600 };
+const cardBtn = { ...ghostBtn, flex: 1, justifyContent: "center", height: 44, padding: 0, fontWeight: 600 };
 const card = { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: C.surface, border: `1px solid ${C.line}`, borderRadius: 16, padding: "14px", marginBottom: 10, cursor: "pointer", textAlign: "left", boxShadow: C.shadow };
 const cardStatic = { background: C.surface, border: `1px solid ${C.line}`, borderRadius: 16, padding: "14px", boxShadow: C.shadow };
 const rowBtn = { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", background: "transparent", border: "none", borderBottom: `1px solid ${C.line}`, padding: "12px 2px", cursor: "pointer", textAlign: "left" };

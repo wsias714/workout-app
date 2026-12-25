@@ -8,24 +8,30 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { C, MONO } from "../lib/theme";
-import { setsForExercise } from "../lib/helpers";
+import { epley } from "../lib/helpers";
+import { lastSession } from "../lib/prefill.ts";
 import { setCounts } from "../lib/session.ts";
 import SwipeableRow from "./SwipeableRow";
+import ModePicker from "./ModePicker";
 
-function lastSummary(workouts, name) {
-  const sessions = setsForExercise(workouts, name);
-  if (!sessions.length) return null;
-  const last = sessions[sessions.length - 1];
-  const setsStr = last.sets.map((s) => `${s.weight}×${s.reps}`).join(" / ");
-  return { date: last.date, setsStr, e1rm: Math.round(last.e1rm) };
+// The session "Same" starts from: the latest at this gym, otherwise anywhere.
+function lastSummary(workouts, name, gym) {
+  const last = lastSession(workouts, name, gym);
+  if (!last) return null;
+  return {
+    date: last.date,
+    setsStr: last.sets.map((s) => `${s.weight}×${s.reps}`).join(" / "),
+    e1rm: Math.round(Math.max(...last.sets.map((s) => epley(s.weight, s.reps)))),
+  };
 }
 
-function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
+function ExerciseCard({ ex, ei, group, gym, workouts, onOpen, onRemove }) {
   const doneCt = ex.sets.filter((s) => s.done).length;
   const isDone = ex.sets.length > 0 && doneCt === ex.sets.length;
   const isActive = doneCt > 0 && !isDone;
   const accent = isDone ? C.good : isActive ? C.amber : C.line;
-  const summary = lastSummary(workouts, ex.name);
+  const summary = lastSummary(workouts, ex.name, gym);
+  const todayStr = ex.sets.map((s) => `${s.weight}×${s.reps}`).join(" / ");
 
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id: ex.id });
@@ -59,7 +65,7 @@ function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
           >
             <GripVertical size={18} />
           </button>
-          <div style={{ flex: 1, padding: "13px 0" }}>
+          <div style={{ flex: 1, minWidth: 0, padding: "13px 0" }}>
             <div style={{ fontSize: 15, fontWeight: 700, color: C.ink, letterSpacing: "-0.015em" }}>{ex.name}</div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
               <span style={{
@@ -70,6 +76,11 @@ function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
               </span>
               {!isDone && !isActive && <span style={{ fontSize: 10, color: C.muted }}>{ex.sets.length} sets</span>}
             </div>
+            {todayStr !== summary?.setsStr && (
+              <div style={{ fontSize: 11, color: C.ink, fontWeight: 600, fontFamily: MONO, marginTop: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 8 }}>
+                Today · {todayStr}
+              </div>
+            )}
             {summary && (
               <div style={{ fontSize: 11, color: C.muted, fontFamily: MONO, marginTop: 5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", paddingRight: 8 }}>
                 {Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(summary.date))} · {summary.setsStr}
@@ -91,7 +102,7 @@ function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
   );
 }
 
-export default function WorkoutListScreen({ session, workouts, catalog, onOpen, onReorder, onRemoveExercise, onAddExercise, onSaveAsRoutine, onDiscard, onFinish }) {
+export default function WorkoutListScreen({ session, workouts, catalog, onOpen, onReorder, onRemoveExercise, onAddExercise, onSaveAsRoutine, onDiscard, onFinish, mode, onMode, noWeights, fromRoutine }) {
   const [search, setSearch] = useState("");
 
   const groupByName = useMemo(() => {
@@ -150,6 +161,18 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
         </div>
       </div>
 
+      {!empty && doneSets === 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: C.muted, marginBottom: 6 }}>Compared with last time, lift</div>
+          <ModePicker modes={["same", "weight", "reps", "lighter"]} current={mode} onPick={onMode} disabled={noWeights ? ["weight", "lighter"] : []} />
+          {fromRoutine.length > 0 && (
+            <div style={{ fontSize: 12, color: C.muted, marginTop: 6 }}>
+              {fromRoutine.length === 1 ? `${fromRoutine[0]} starts` : `${fromRoutine.length} exercises start`} from the routine's numbers instead.
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ display: "flex", alignItems: "center", gap: 8, background: C.surface2, borderRadius: 11, padding: "9px 12px", border: `1.5px solid ${search ? C.amber : C.line}`, transition: "border-color 0.2s", marginBottom: 12 }}>
         <Search size={14} color={C.muted} style={{ flexShrink: 0 }} />
         <input
@@ -174,7 +197,7 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
               const ei = session.exercises.indexOf(ex);
               return (
                 <ExerciseCard
-                  key={ex.id} ex={ex} ei={ei} group={groupByName.get(ex.name)} workouts={workouts}
+                  key={ex.id} ex={ex} ei={ei} group={groupByName.get(ex.name)} gym={session.gym || "main"} workouts={workouts}
                   onOpen={onOpen} onRemove={onRemoveExercise}
                 />
               );
