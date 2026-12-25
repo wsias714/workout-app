@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef } from "react";
 import { ChevronLeft, ChevronRight, ArrowLeft, Check, Trophy } from "lucide-react";
 import { C, MONO } from "../lib/theme";
 import { epley, setsForExercise } from "../lib/helpers";
@@ -75,6 +75,15 @@ export default function WorkoutDetailScreen({
   }, [workouts, ex.name]);
 
   const historySessions = useMemo(() => setsForExercise(workouts, ex.name), [workouts, ex.name]);
+
+  // Checking the last set starts the rest timer over the bottom of the screen: lift the button that just lit up clear of it.
+  const ctaRef = useRef(null);
+  const wasDone = useRef({ id: ex.id, allDone });
+  useEffect(() => {
+    const was = wasDone.current;
+    wasDone.current = { id: ex.id, allDone };
+    if (allDone && was.id === ex.id && !was.allDone) ctaRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [ex.id, allDone]);
 
   const goPrev = () => exIdx > 0 && onJump(exIdx - 1);
   const goNext = () => {
@@ -157,8 +166,10 @@ export default function WorkoutDetailScreen({
         </button>
 
         <button
+          ref={ctaRef}
           onClick={handleCta}
           style={{
+            scrollMarginBottom: "calc(136px + env(safe-area-inset-bottom))",
             marginTop: 16, width: "100%", padding: "13px", color: "#fff", border: "none", borderRadius: 13,
             fontSize: 15, fontWeight: 800, cursor: allDone ? "pointer" : "default",
             display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
@@ -173,7 +184,7 @@ export default function WorkoutDetailScreen({
 
       {onSkipExercise && (
         <button
-          onClick={() => { if (window.confirm(`Skip ${ex.name} for this workout?`)) onSkipExercise(); }}
+          onClick={onSkipExercise}
           style={{ marginTop: 10, width: "100%", padding: "9px", color: C.muted, border: `1px solid ${C.line}`, borderRadius: 11, fontSize: 13, fontWeight: 700, cursor: "pointer", background: "transparent" }}
         >
           Skip this exercise

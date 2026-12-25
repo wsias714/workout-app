@@ -4,21 +4,24 @@ import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
 import {
-  Dumbbell, Plus, Minus, Check, Clock, TrendingUp, History as HistoryIcon,
+  Dumbbell, Plus, Minus, TrendingUp, History as HistoryIcon,
   ListChecks, Upload, Download, X, Search, Flame, Trash2,
   Play, RotateCcw, Settings as SettingsIcon, Sparkles, Pencil, Brain, Heart, MoreHorizontal, ChevronLeft, MessageSquare,
 } from "lucide-react";
 import { C, MONO, SANS } from "./lib/theme";
-import { uid, num, epley, fmtDate, fmtShort, dayKey, setsForExercise } from "./lib/helpers";
+import { uid, num, fmtDate, fmtShort, dayKey, setsForExercise } from "./lib/helpers";
 import WorkoutListScreen from "./components/WorkoutListScreen";
 import WorkoutDetailScreen from "./components/WorkoutDetailScreen";
+import RestBar from "./components/RestBar";
 import CoachScreen from "./components/CoachScreen";
 import { muscleOf } from "./lib/coach";
 import { prsByWorkout, prsFor } from "./lib/prs.ts";
 import { openFeedback } from "./feedback.ts";
 import { useSync } from "./sync/useSync.ts";
 import { applyTweak } from "./lib/routineTweak.ts";
-import { extendRest } from "./lib/restTimer.ts";
+import { extendRest, startRest } from "./lib/restTimer.ts";
+import { completedExercises, restoreExercise, restoreSet, setCounts, uniqueName, unsavedNote } from "./lib/session.ts";
+import { yAxis } from "./lib/chartAxis.ts";
 import { useCoachReview } from "./sync/useCoachReview.ts";
 import { useCoachQuestions } from "./sync/useCoachQuestions.ts";
 import { mergeData, withTomb } from "./sync/merge.ts";
@@ -340,13 +343,14 @@ export default function App() {
   const [pickerQ, setPickerQ] = useState("");
   const [toast, setToast] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [editingRoutineId, setEditingRoutineId] = useState(null);
-  const [editingName, setEditingName] = useState("");
   const [pendingRoutine, setPendingRoutine] = useState(null);
   const [pendingFinish, setPendingFinish] = useState(null);
+  const [pendingStart, setPendingStart] = useState(null); // {routine, mode} waiting on "replace the workout in progress?"
+  const [askRoutine, setAskRoutine] = useState(null); // the saved routine this session came from: update it, or save a new one?
+  const [undo, setUndo] = useState(null); // {msg, run}: the last removal, for a few seconds
 
   // rest timer
-  const [rest, setRest] = useState({ left: 0, total: 0, running: false });
+  const [rest, setRest] = useState(null); // see lib/restTimer.ts; RestBar does the counting
 
   /* load */
   useEffect(() => {
@@ -374,17 +378,11 @@ export default function App() {
   useEffect(() => { if (loaded.current) saveKey("gym:activity", activity); }, [activity]);
   useEffect(() => { if (loaded.current) saveKey("gym:session", session ? { session, exIdx } : null); }, [session, exIdx]);
 
-  /* rest timer tick: read the clock, since a locked phone pauses the app */
   useEffect(() => {
-    if (!rest.running) return;
-    const t = setInterval(() => {
-      setRest((r) => {
-        const left = Math.max(0, Math.ceil((r.end - Date.now()) / 1000));
-        return { ...r, left, running: left > 0 };
-      });
-    }, 250);
-    return () => clearInterval(t);
-  }, [rest.running]);
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(t);
+  }, [undo]);
 
   const flash = useCallback((msg) => { setToast(msg); setTimeout(() => setToast(null), 1600); }, []);
 
@@ -427,16 +425,6 @@ export default function App() {
   const U = settings.unit;
   const setSetting = (k, v) => setMeta((m) => ({ ...m, settings: { ...m.settings, [k]: v }, settingsAt: Date.now() }));
   const gymName = (id) => meta.gyms.find((g) => g.id === id)?.name || "Gym";
-  const GymSwitch = () => (
-    <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
-      {meta.gyms.map((g) => (
-        <button key={g.id} onClick={() => setMeta((m) => ({ ...m, activeGym: g.id }))}
-          style={{ flex: 1, padding: "9px", borderRadius: 10, border: `1px solid ${meta.activeGym === g.id ? C.amber : C.line}`, background: meta.activeGym === g.id ? C.amberDim : C.surface, color: meta.activeGym === g.id ? C.amber : C.muted, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
-          {g.name}
-        </button>
-      ))}
-    </div>
-  );
   const loadStarters = () => {
     const mk = (gymId) =>
       STARTERS[gymId].map((r) => ({
@@ -606,8 +594,13 @@ export default function App() {
     };
   };
 
-  const startSession = (routine, mode = "normal") => {
+  // replace: the lifter has said the workout in progress can go
+  const startSession = (routine, mode = "normal", replace = false) => {
     setPendingRoutine(null);
+    if (!replace && setCounts(session).done > 0) { setPendingStart({ routine, mode }); return; }
+    setPendingStart(null);
+    setUndo(null);
+    setRest(null);
     const sessionData = buildSession(routine, mode);
     setSession(sessionData);
     setWorkoutScreen("list");
@@ -655,7 +648,9 @@ export default function App() {
   const reorderExercises = (newExercises) =>
     setSession((s) => ({ ...s, exercises: newExercises }));
 
-  const removeSetRow = (ei, si) =>
+  const removeSetRow = (ei, si) => {
+    const { id, name, sets } = session.exercises[ei];
+    if (sets.length <= 1) return;
     setSession((s) => {
       const ex = s.exercises.map((e, i) => {
         if (i !== ei || e.sets.length <= 1) return e;
@@ -663,6 +658,8 @@ export default function App() {
       });
       return { ...s, exercises: ex };
     });
+    setUndo({ msg: `Deleted set ${si + 1} of ${name}.`, run: () => setSession((s) => restoreSet(s, id, si, sets[si])) });
+  };
 
   const addSetRow = (ei) =>
     setSession((s) => {
@@ -685,30 +682,45 @@ export default function App() {
 
   const completeSet = (ei, si) => {
     const set = session.exercises[ei].sets[si];
-    updateSet(ei, si, { done: !set.done });
-    if (!set.done) {
-      setRest({ left: settings.restDefault, total: settings.restDefault, end: Date.now() + settings.restDefault * 1000, running: true });
+    if (set.done) {
+      updateSet(ei, si, { done: false, doneAt: undefined });
+      setRest((r) => (r && r.by === set.doneAt ? null : r));
+      return;
     }
+    const next = startRest(settings.restDefault, Date.now());
+    updateSet(ei, si, { done: true, doneAt: next.by });
+    setRest(next);
   };
 
-  const removeExercise = (ei) =>
+  const removeExercise = (ei) => {
+    const ex = session.exercises[ei];
     setSession((s) => ({ ...s, exercises: s.exercises.filter((_, i) => i !== ei) }));
+    setUndo({
+      msg: `Removed ${ex.name}.`,
+      run: () => {
+        setSession((s) => restoreExercise(s, ei, ex));
+        setExIdx((i) => (ei <= i ? i + 1 : i)); // an exercise opened since then stays the open one
+      },
+    });
+  };
 
   // Skip from the exercise screen: drop it from this session (same as removing it on the list),
   // then land on the next exercise, or back on the list if none are left.
   const skipCurrentExercise = () => {
     const ei = exIdx;
+    const ex = session.exercises[ei];
     const left = session.exercises.length - 1;
     removeExercise(ei);
     if (left <= 0) { setWorkoutScreen("list"); setExIdx(0); }
     else setExIdx(Math.min(ei, left - 1));
-    flash("Skipped. Use Save as routine on the list to keep it out of your routine.");
+    setUndo({
+      msg: `Skipped ${ex.name}. To keep it out of the routine, use Save as routine on the list.`,
+      run: () => { setSession((s) => restoreExercise(s, ei, ex)); setExIdx(ei); setWorkoutScreen("detail"); },
+    });
   };
 
   const makeSummary = (sessionData) => {
-    const completed = sessionData.exercises
-      .map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done && s.reps > 0) }))
-      .filter((e) => e.sets.length);
+    const completed = completedExercises(sessionData);
     const totalSets = completed.reduce((sum, e) => sum + e.sets.length, 0);
     const totalVolume = completed.reduce((sum, e) => sum + e.sets.reduce((ss, s) => ss + s.weight * s.reps, 0), 0);
     const totalReps = completed.reduce((sum, e) => sum + e.sets.reduce((ss, s) => ss + s.reps, 0), 0);
@@ -719,10 +731,7 @@ export default function App() {
   };
 
   const finishSession = () => {
-    const exercises = session.exercises
-      .map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done && s.reps > 0) }))
-      .filter((e) => e.sets.length);
-    if (!exercises.length) { setSession(null); flash("Session discarded — no completed sets."); return; }
+    if (!completedExercises(session).length) { flash("Nothing to save yet: checked sets need reps."); return; }
     setPendingFinish({ summary: makeSummary(session), session });
   };
 
@@ -734,8 +743,10 @@ export default function App() {
     setSession(null);
     setWorkoutScreen("list");
     setExIdx(0);
-    setRest({ left: 0, total: 0, running: false });
+    setRest(null);
+    setUndo(null);
     setPendingFinish(null);
+    setOpenWorkoutId(null);
     flash("Workout saved.");
     setTab("history");
   };
@@ -744,31 +755,40 @@ export default function App() {
     setSession(null);
     setWorkoutScreen("list");
     setExIdx(0);
-    setRest({ left: 0, total: 0, running: false });
+    setRest(null);
+    setUndo({ msg: `Discarded ${session.name}.`, run: () => { setSession(session); setRest(rest); } });
   };
+
+  const sessionAsRoutine = () => session.exercises.map((e) => ({
+    name: e.name,
+    sets: e.sets.length,
+    reps: e.sets[0]?.reps || settings.repLow,
+    weight: e.sets[0]?.weight || 0,
+  }));
 
   const saveAsRoutine = () => {
-    const exercises = session.exercises.map((e) => ({
-      name: e.name,
-      sets: e.sets.length,
-      reps: e.sets[0]?.reps || settings.repLow,
-      weight: e.sets[0]?.weight || 0,
-    }));
     const source = session.routineId && meta.routines.find((r) => r.id === session.routineId);
 
-    if (source) {
-      const updateInPlace = window.confirm(`Update "${source.name}" with these changes?\n\nOK = update existing routine\nCancel = save as a new routine instead`);
-      if (updateInPlace) {
-        setMeta((m) => ({ ...m, routines: m.routines.map((r) => (r.id === source.id ? { ...r, exercises, updated: Date.now() } : r)) }));
-        flash(`Updated "${source.name}".`);
-        return;
-      }
-    }
-
-    const name = session.name === "Quick Session" ? `Routine ${meta.routines.length + 1}` : session.name;
-    setMeta((m) => ({ ...m, routines: [...m.routines, { id: uid(), gym: session.gym || m.activeGym, name, exercises, updated: Date.now() }] }));
-    flash("Saved as new routine.");
+    if (source) setAskRoutine(source);
+    else saveAsNewRoutine();
   };
+
+  const updateSourceRoutine = () => {
+    const exercises = sessionAsRoutine();
+    setMeta((m) => ({ ...m, routines: m.routines.map((r) => (r.id === askRoutine.id ? { ...r, exercises, updated: Date.now() } : r)) }));
+    setAskRoutine(null);
+    flash(`Updated "${askRoutine.name}".`);
+  };
+
+  const saveAsNewRoutine = () => {
+    const exercises = sessionAsRoutine();
+    const name = newRoutineName();
+    setMeta((m) => ({ ...m, routines: [...m.routines, { id: uid(), gym: session.gym || m.activeGym, name, exercises, updated: Date.now() }] }));
+    setAskRoutine(null);
+    flash(`Saved as "${name}".`);
+  };
+  const newRoutineName = () =>
+    uniqueName(session.name === "Quick Session" ? `Routine ${meta.routines.length + 1}` : session.name, meta.routines.map((r) => r.name));
 
   // Turn a logged workout into a saved routine: one entry per exercise, using
   // its set count and the first set's reps/weight (same shape as saveAsRoutine).
@@ -806,6 +826,8 @@ export default function App() {
       </Shell>
     );
 
+  const onSessionList = tab === "today" && session && workoutScreen === "list";
+
   return (
     <Shell>
       {/* toast */}
@@ -815,20 +837,16 @@ export default function App() {
         </div>
       )}
 
-      {/* rest timer bar */}
-      {rest.running && (
-        <div style={{ position: "fixed", bottom: "calc(70px + env(safe-area-inset-bottom))", left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 40 }}>
-          <div style={{ background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 14, padding: "10px 14px", display: "flex", alignItems: "center", gap: 12 }}>
-            <Clock size={18} color={C.cyan} />
-            <div style={{ fontFamily: MONO, fontSize: 20, color: C.ink, fontVariantNumeric: "tabular-nums", minWidth: 56 }}>
-              {String(Math.floor(rest.left / 60)).padStart(1, "0")}:{String(rest.left % 60).padStart(2, "0")}
+      {/* undo and rest timer, stacked above the bottom nav (and above the session list's fixed button) */}
+      {(undo || rest) && (
+        <div style={{ position: "fixed", bottom: `calc(${onSessionList ? 126 : 70}px + env(safe-area-inset-bottom))`, left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 40, display: "flex", flexDirection: "column", gap: 8, pointerEvents: "none" }}>
+          {undo && (
+            <div role="status" style={{ pointerEvents: "auto", background: C.ink, color: C.onAccent, borderRadius: 14, padding: "6px 6px 6px 14px", display: "flex", alignItems: "center", gap: 12, fontSize: 13 }}>
+              <span style={{ flex: 1 }}>{undo.msg}</span>
+              <button onClick={() => { undo.run(); setUndo(null); setTab("today"); }} style={{ background: "transparent", border: "none", color: C.onAccent, fontSize: 14, fontWeight: 700, textDecoration: "underline", cursor: "pointer", minHeight: 40, padding: "0 12px" }}>Undo</button>
             </div>
-            <div style={{ flex: 1, height: 4, background: C.line, borderRadius: 4, overflow: "hidden" }}>
-              <div style={{ height: "100%", width: `${(rest.left / rest.total) * 100}%`, background: C.cyan }} />
-            </div>
-            <button onClick={() => setRest((r) => extendRest(r))} style={miniBtn}>+30</button>
-            <button onClick={() => setRest({ left: 0, total: 0, running: false })} style={miniBtn}>Skip</button>
-          </div>
+          )}
+          {rest && <div style={{ pointerEvents: "auto" }}><RestBar rest={rest} onExtend={() => setRest((r) => r && extendRest(r))} onStop={() => setRest(null)} /></div>}
         </div>
       )}
 
@@ -842,7 +860,7 @@ export default function App() {
         </div>
       )}
 
-      <div style={{ padding: `calc(16px + env(safe-area-inset-top)) 16px ${rest.running ? 160 : 92}px` }}>
+      <div style={{ padding: `calc(16px + env(safe-area-inset-top)) 16px ${92 + (rest ? 68 : 0) + (undo ? 68 : 0)}px` }}>
         {sync.expired && (
           <div role="alert" style={{ display: "flex", alignItems: "center", gap: 10, background: C.surface, border: `1px solid ${C.bad}`, borderRadius: 12, padding: 12, margin: `${tab === "today" ? 0 : 44}px 0 12px`, fontSize: 13, color: C.ink }}>
             <span style={{ flex: 1 }}>Dropbox sign-in expired. Your workouts are saved on this phone and will sync after you reconnect.</span>
@@ -862,6 +880,7 @@ export default function App() {
                 onAddExercise={() => setPicker(true)}
                 onSaveAsRoutine={saveAsRoutine}
                 onDiscard={discardSession}
+                onFinish={finishSession}
               />
             ) : (
               <WorkoutDetailScreen
@@ -880,7 +899,11 @@ export default function App() {
               />
             )
           ) : (
-            <TodayHome />
+            <TodayHome
+              meta={meta} setMeta={setMeta} workouts={workouts} sync={sync} lastWorkout={lastWorkout} gymName={gymName}
+              onSettings={() => setShowSettings(true)} onRepeatLast={repeatLast} onStart={startSession} onPickMode={openRoutinePicker}
+              onCSV={handleCSV} onRoutinesFile={importRoutines} onAppleHealth={importAppleHealth} onBackup={exportJSON} onRestore={importJSON}
+            />
           ))}
         {pendingRoutine && (
           <Sheet onClose={() => setPendingRoutine(null)} title="Routine mode">
@@ -902,10 +925,35 @@ export default function App() {
             </div>
           </Sheet>
         )}
+        {pendingStart && session && (
+          <Sheet onClose={() => setPendingStart(null)} title="Workout in progress">
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ color: C.muted, fontSize: 13 }}>
+                {session.name} has {setCounts(session).done} checked {setCounts(session).done === 1 ? "set" : "sets"} that {setCounts(session).done === 1 ? "isn't" : "aren't"} saved yet.
+              </div>
+              <button onClick={() => { setPendingStart(null); setTab("today"); }} style={primaryBtn}>Keep going with {session.name}</button>
+              <button onClick={() => { setPendingStart(null); finishSession(); }} style={sheetBtn}>Finish and save it</button>
+              <button onClick={() => startSession(pendingStart.routine, pendingStart.mode, true)} style={{ ...sheetBtn, color: C.bad }}>
+                Discard it and start {pendingStart.routine?.name || "an empty workout"}
+              </button>
+            </div>
+          </Sheet>
+        )}
+        {askRoutine && session && (
+          <Sheet onClose={() => setAskRoutine(null)} title="Save as routine">
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ color: C.muted, fontSize: 13 }}>This workout started from {askRoutine.name}. Update it with today's exercises, sets and weights, or keep it and save a new one?</div>
+              <button onClick={updateSourceRoutine} style={primaryBtn}>Update {askRoutine.name}</button>
+              <button onClick={saveAsNewRoutine} style={sheetBtn}>Save as new: {newRoutineName()}</button>
+              <button onClick={() => setAskRoutine(null)} style={sheetBtn}>Cancel</button>
+            </div>
+          </Sheet>
+        )}
         {pendingFinish && (
           <Sheet onClose={() => setPendingFinish(null)} title="Finish workout">
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div style={{ color: C.muted, fontSize: 13 }}>Review your session summary before saving.</div>
+              {unsavedNote(pendingFinish.session) && <div style={{ color: C.ink, fontSize: 13, fontWeight: 600 }}>{unsavedNote(pendingFinish.session)}</div>}
               <div style={{ background: C.surface2, borderRadius: 16, padding: 14 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 10 }}>
                   <div style={{ fontSize: 15, fontWeight: 700 }}>{pendingFinish.session.name}</div>
@@ -938,10 +986,15 @@ export default function App() {
             </div>
           </Sheet>
         )}
-        {tab === "history" && <HistoryScreen />}
-        {tab === "progress" && <ProgressScreen />}
+        {tab === "history" && (
+          <HistoryScreen
+            workouts={workouts} activity={activity} gymName={gymName} U={U} openWorkoutId={openWorkoutId} setOpenWorkoutId={setOpenWorkoutId}
+            onDelete={deleteWorkout} onSaveAsRoutine={saveWorkoutAsRoutine}
+          />
+        )}
+        {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} />}
         {tab === "coach" && <CoachScreen workouts={workouts} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
-        {tab === "routines" && <RoutinesScreen />}
+        {tab === "routines" && <RoutinesScreen meta={meta} onStart={startSession} onDelete={deleteRoutine} onRename={renameRoutine} onLoadStarters={loadStarters} />}
       </div>
 
       {/* exercise picker */}
@@ -1023,7 +1076,7 @@ export default function App() {
           ["coach", "Coach", Brain],
           ["routines", "Routines", ListChecks],
         ].map(([id, label, Icon]) => (
-          <button key={id} onClick={() => setTab(id)} style={{ ...navBtn(tab === id), position: "relative" }}>
+          <button key={id} onClick={() => { if (id === "history" && tab === id) setOpenWorkoutId(null); setTab(id); }} style={{ ...navBtn(tab === id), position: "relative" }}>
             <Icon size={20} />
             <span style={{ fontSize: 10, marginTop: 2 }}>{label}</span>
             {id === "today" && session && tab !== "today" && (
@@ -1034,435 +1087,453 @@ export default function App() {
       </nav>
     </Shell>
   );
+}
 
-  /* --------------------------- screen renderers -------------------------- */
-  function TodayHome() {
-    const rs = meta.routines.filter((r) => (r.gym || "main") === meta.activeGym);
+/* --------------------------- screens ------------------------------- */
+// Module level, not inside App: a component defined in App is a new type on every render, so React would
+// rebuild the whole screen (and drop its state) each time.
+const GymSwitch = ({ meta, setMeta }) => (
+  <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+    {meta.gyms.map((g) => (
+      <button key={g.id} onClick={() => setMeta((m) => ({ ...m, activeGym: g.id }))}
+        style={{ flex: 1, padding: "9px", borderRadius: 10, border: `1px solid ${meta.activeGym === g.id ? C.amber : C.line}`, background: meta.activeGym === g.id ? C.amberDim : C.surface, color: meta.activeGym === g.id ? C.amber : C.muted, fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+        {g.name}
+      </button>
+    ))}
+  </div>
+);
+
+function TodayHome({
+  meta, setMeta, workouts, sync, lastWorkout, gymName, onSettings, onRepeatLast, onStart, onPickMode,
+  onCSV, onRoutinesFile, onAppleHealth, onBackup, onRestore,
+}) {
+  const rs = meta.routines.filter((r) => (r.gym || "main") === meta.activeGym);
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <Header title="Today" sub={new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} />
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          <button onClick={onSettings} style={{ ...miniBtn, color: sync.state === "error" ? C.bad : C.muted }} aria-label="sync status">
+            {sync.state === "off" ? "Not synced" : sync.state === "syncing" ? "Syncing…" : sync.state === "offline" ? "Offline" : sync.state === "error" ? "Sync problem" : `Synced ${ago(sync.lastSync) || ""}`}
+          </button>
+          <button onClick={onSettings} style={{ ...miniBtn, padding: "8px" }} aria-label="settings"><SettingsIcon size={16} /></button>
+        </div>
+      </div>
+
+      <GymSwitch meta={meta} setMeta={setMeta} />
+
+      {/* Repeat last — auto-loads the most recent session here, progressed */}
+      {lastWorkout && (
+        <button onClick={onRepeatLast} style={primaryBtn}>
+          <RotateCcw size={18} /> Repeat last: {lastWorkout.name}
+        </button>
+      )}
+
+      {/* One-tap routine selection */}
+      {rs.length > 0 && (
+        <>
+          <SubLabel>{gymName(meta.activeGym)} routines</SubLabel>
+          {rs.map((r) => (
+            <button key={r.id} onClick={() => onStart(r)} style={card}>
+              <div>
+                <div style={{ color: C.ink, fontSize: 15, fontWeight: 600 }}>
+                  {r.name}
+                  {r.coach && <span style={{ fontSize: 9, color: C.amber, border: `1px solid ${C.amber}`, borderRadius: 6, padding: "1px 5px", marginLeft: 6, verticalAlign: 2 }}>coach</span>}
+                </div>
+                <div style={{ color: C.muted, fontSize: 12 }}>{r.exercises.map((e) => e.name).join(" · ")}</div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                {/* span, not button — the card itself is already a button */}
+                <span
+                  role="button"
+                  aria-label={`Start ${r.name} in push or reset mode`}
+                  onClick={(e) => { e.stopPropagation(); onPickMode(r); }}
+                  style={{ padding: 10, display: "inline-flex", borderRadius: 10, color: C.muted }}
+                >
+                  <MoreHorizontal size={18} />
+                </span>
+                <Play size={18} color={C.amber} />
+              </div>
+            </button>
+          ))}
+        </>
+      )}
+
+      <button onClick={() => onStart(null)} style={{ ...ghostBtn, width: "100%", justifyContent: "center", marginTop: 6 }}>
+        <Plus size={16} /> Start empty workout
+      </button>
+
+      {workouts.length === 0 && (
+        <div style={emptyBox}>
+          <Upload size={22} color={C.muted} />
+          <div style={{ color: C.ink, marginTop: 8, fontWeight: 600 }}>No history yet</div>
+          <div style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>
+            Import your Strong export to unlock progress charts and auto progressions.
+          </div>
+          <FileButton label="Import Strong CSV" accept=".csv,text/csv" onFile={onCSV} style={{ marginTop: 12 }} />
+        </div>
+      )}
+
+      <SubLabel>Data &amp; coach</SubLabel>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <FileButton label="Import Strong CSV" accept=".csv,text/csv" onFile={onCSV} />
+        <FileButton label="Add coach routines" accept=".json" onFile={onRoutinesFile} icon={Sparkles} />
+        <FileButton label="Import Apple Health" accept=".xml,text/xml" onFile={onAppleHealth} icon={Heart} />
+        <button onClick={onBackup} style={ghostBtn}><Download size={16} /> Backup / share with coach</button>
+        <FileButton label="Restore" accept=".json" onFile={onRestore} icon={Upload} />
+      </div>
+      <div style={{ color: C.muted, fontSize: 11.5, marginTop: 8, lineHeight: 1.5 }}>
+        Tip: tap <b>Backup</b> to hand your history to the Gym Coach in Claude, then drop the routines it sends back in via <b>Add coach routines</b>.
+        For Apple Health: Health app → profile icon → Export All Health Data → unzip → pick <b>export.xml</b> (large files take a few seconds).
+      </div>
+    </div>
+  );
+}
+
+function HistoryScreen({ workouts, activity, gymName, U, openWorkoutId, setOpenWorkoutId, onDelete, onSaveAsRoutine }) {
+  const [showAllActivity, setShowAllActivity] = useState(false);
+  const prettyType = (t) => t.replace(/([a-z])([A-Z])/g, "$1 $2");
+  const shownActivity = showAllActivity ? activity.slice(0, 50) : activity.slice(0, 5);
+  const open = openWorkoutId && workouts.find((x) => x.id === openWorkoutId);
+  const prMap = useMemo(() => prsByWorkout(workouts), [workouts]);
+  if (open) {
+    const openPRs = prMap.get(open.id) || [];
+    const vol = open.exercises.reduce((a, e) => a + e.sets.reduce((x, s) => x + s.weight * s.reps, 0), 0);
     return (
       <div>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <Header title="Today" sub={new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} />
-          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-            <button onClick={() => setShowSettings(true)} style={{ ...miniBtn, color: sync.state === "error" ? C.bad : C.muted }} aria-label="sync status">
-              {sync.state === "off" ? "Not synced" : sync.state === "syncing" ? "Syncing…" : sync.state === "offline" ? "Offline" : sync.state === "error" ? "Sync problem" : `Synced ${ago(sync.lastSync) || ""}`}
-            </button>
-            <button onClick={() => setShowSettings(true)} style={{ ...miniBtn, padding: "8px" }} aria-label="settings"><SettingsIcon size={16} /></button>
-          </div>
+        <button onClick={() => setOpenWorkoutId(null)} style={{ ...ghostBtn, marginBottom: 10 }}><ChevronLeft size={16} />History</button>
+        <Header title={open.name} sub={`${fmtDate(open.date)}${open.gym ? ` · ${gymName(open.gym)}` : ""}`} />
+        <div style={{ display: "flex", gap: 16, marginBottom: 12 }}>
+          <Stat label="Exercises" value={open.exercises.length} />
+          <Stat label="Sets" value={open.exercises.reduce((a, e) => a + e.sets.length, 0)} />
+          <Stat label="Volume" value={Math.round(vol).toLocaleString()} unit={U} color={C.cyan} />
         </div>
-
-        <GymSwitch />
-
-        {/* Repeat last — auto-loads the most recent session here, progressed */}
-        {lastWorkout && (
-          <button onClick={repeatLast} style={primaryBtn}>
-            <RotateCcw size={18} /> Repeat last: {lastWorkout.name}
-          </button>
-        )}
-
-        {/* One-tap routine selection */}
-        {rs.length > 0 && (
-          <>
-            <SubLabel>{gymName(meta.activeGym)} routines</SubLabel>
-            {rs.map((r) => (
-              <button key={r.id} onClick={() => startSession(r)} style={card}>
-                <div>
-                  <div style={{ color: C.ink, fontSize: 15, fontWeight: 600 }}>
-                    {r.name}
-                    {r.coach && <span style={{ fontSize: 9, color: C.amber, border: `1px solid ${C.amber}`, borderRadius: 6, padding: "1px 5px", marginLeft: 6, verticalAlign: 2 }}>coach</span>}
-                  </div>
-                  <div style={{ color: C.muted, fontSize: 12 }}>{r.exercises.map((e) => e.name).join(" · ")}</div>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                  {/* span, not button — the card itself is already a button */}
-                  <span
-                    role="button"
-                    aria-label={`Start ${r.name} in push or reset mode`}
-                    onClick={(e) => { e.stopPropagation(); openRoutinePicker(r); }}
-                    style={{ padding: 10, display: "inline-flex", borderRadius: 10, color: C.muted }}
-                  >
-                    <MoreHorizontal size={18} />
-                  </span>
-                  <Play size={18} color={C.amber} />
-                </div>
-              </button>
+        {openPRs.length > 0 && (
+          <div style={{ ...cardStatic, marginBottom: 10 }}>
+            <div style={{ color: C.pr, fontSize: 13, fontWeight: 700, marginBottom: 6 }}>🏆 PRs this workout</div>
+            {openPRs.map((pr) => (
+              <div key={pr.name + pr.kind} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: C.muted, marginBottom: 3 }}>
+                <span>{pr.name} · {prLabel(pr.kind)}</span>
+                <span style={{ fontFamily: MONO }}>{pr.prior.toLocaleString()} → {pr.current.toLocaleString()}</span>
+              </div>
             ))}
-          </>
-        )}
-
-        <button onClick={() => startSession(null)} style={{ ...ghostBtn, width: "100%", justifyContent: "center", marginTop: 6 }}>
-          <Plus size={16} /> Start empty workout
-        </button>
-
-        {workouts.length === 0 && (
-          <div style={emptyBox}>
-            <Upload size={22} color={C.muted} />
-            <div style={{ color: C.ink, marginTop: 8, fontWeight: 600 }}>No history yet</div>
-            <div style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>
-              Import your Strong export to unlock progress charts and auto progressions.
-            </div>
-            <FileButton label="Import Strong CSV" accept=".csv,text/csv" onFile={handleCSV} style={{ marginTop: 12 }} />
           </div>
         )}
-
-        <SubLabel>Data &amp; coach</SubLabel>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <FileButton label="Import Strong CSV" accept=".csv,text/csv" onFile={handleCSV} />
-          <FileButton label="Add coach routines" accept=".json" onFile={importRoutines} icon={Sparkles} />
-          <FileButton label="Import Apple Health" accept=".xml,text/xml" onFile={importAppleHealth} icon={Heart} />
-          <button onClick={exportJSON} style={ghostBtn}><Download size={16} /> Backup / share with coach</button>
-          <FileButton label="Restore" accept=".json" onFile={importJSON} icon={Upload} />
-        </div>
-        <div style={{ color: C.muted, fontSize: 11.5, marginTop: 8, lineHeight: 1.5 }}>
-          Tip: tap <b>Backup</b> to hand your history to the Gym Coach in Claude, then drop the routines it sends back in via <b>Add coach routines</b>.
-          For Apple Health: Health app → profile icon → Export All Health Data → unzip → pick <b>export.xml</b> (large files take a few seconds).
-        </div>
+        {open.exercises.map((e, i) => (
+          <div key={i} style={{ ...cardStatic, marginBottom: 10 }}>
+            <div style={{ color: C.ink, fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
+              {e.name}{openPRs.some((p) => p.name === e.name) && " 🏆"}
+            </div>
+            <div style={{ color: C.muted, fontSize: 11, fontFamily: MONO, marginBottom: 4 }}>
+              Total {Math.round(e.sets.reduce((a, x) => a + x.weight * x.reps, 0)).toLocaleString()} {U}
+            </div>
+            {e.sets.map((s, j) => (
+              <div key={j} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderTop: j ? `1px solid ${C.line}` : "none", fontSize: 13 }}>
+                <span style={{ color: C.muted, fontFamily: MONO }}>Set {j + 1}</span>
+                <span style={{ color: C.ink, fontFamily: MONO }}>{s.weight} {U} × {s.reps}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+        <button onClick={() => onSaveAsRoutine(open)} style={primaryBtn}><ListChecks size={16} />Save as routine</button>
       </div>
     );
   }
-
-  function HistoryScreen() {
-    const [showAllActivity, setShowAllActivity] = useState(false);
-    const prettyType = (t) => t.replace(/([a-z])([A-Z])/g, "$1 $2");
-    const shownActivity = showAllActivity ? activity.slice(0, 50) : activity.slice(0, 5);
-    const open = openWorkoutId && workouts.find((x) => x.id === openWorkoutId);
-    const prMap = useMemo(() => prsByWorkout(workouts), [workouts]);
-    if (open) {
-      const openPRs = prMap.get(open.id) || [];
-      const vol = open.exercises.reduce((a, e) => a + e.sets.reduce((x, s) => x + s.weight * s.reps, 0), 0);
-      return (
-        <div>
-          <button onClick={() => setOpenWorkoutId(null)} style={{ ...ghostBtn, marginBottom: 10 }}><ChevronLeft size={16} />History</button>
-          <Header title={open.name} sub={`${fmtDate(open.date)}${open.gym ? ` · ${gymName(open.gym)}` : ""}`} />
-          <div style={{ display: "flex", gap: 16, marginBottom: 12 }}>
-            <Stat label="Exercises" value={open.exercises.length} />
-            <Stat label="Sets" value={open.exercises.reduce((a, e) => a + e.sets.length, 0)} />
-            <Stat label="Volume" value={Math.round(vol).toLocaleString()} unit={U} color={C.cyan} />
-          </div>
-          {openPRs.length > 0 && (
-            <div style={{ ...cardStatic, marginBottom: 10 }}>
-              <div style={{ color: C.pr, fontSize: 13, fontWeight: 700, marginBottom: 6 }}>🏆 PRs this workout</div>
-              {openPRs.map((pr) => (
-                <div key={pr.name + pr.kind} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, color: C.muted, marginBottom: 3 }}>
-                  <span>{pr.name} · {prLabel(pr.kind)}</span>
-                  <span style={{ fontFamily: MONO }}>{pr.prior.toLocaleString()} → {pr.current.toLocaleString()}</span>
-                </div>
-              ))}
+  return (
+    <div>
+      <Header title="History" sub={`${workouts.length} workouts${activity.length ? ` · ${activity.length} Apple Health sessions` : ""}`} />
+      {workouts.length === 0 && <div style={emptyBox}><div style={{ color: C.muted }}>Nothing logged yet. Start a workout or import your Strong history.</div></div>}
+      {activity.length > 0 && (
+        <div style={{ ...cardStatic, marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ color: C.muted, fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4 }}>
+              <Heart size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Apple Health activity
             </div>
-          )}
-          {open.exercises.map((e, i) => (
-            <div key={i} style={{ ...cardStatic, marginBottom: 10 }}>
-              <div style={{ color: C.ink, fontSize: 15, fontWeight: 600, marginBottom: 6 }}>
-                {e.name}{openPRs.some((p) => p.name === e.name) && " 🏆"}
-              </div>
-              <div style={{ color: C.muted, fontSize: 11, fontFamily: MONO, marginBottom: 4 }}>
-                Total {Math.round(e.sets.reduce((a, x) => a + x.weight * x.reps, 0)).toLocaleString()} {U}
-              </div>
-              {e.sets.map((s, j) => (
-                <div key={j} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", borderTop: j ? `1px solid ${C.line}` : "none", fontSize: 13 }}>
-                  <span style={{ color: C.muted, fontFamily: MONO }}>Set {j + 1}</span>
-                  <span style={{ color: C.ink, fontFamily: MONO }}>{s.weight} {U} × {s.reps}</span>
-                </div>
-              ))}
+            {activity.length > 5 && (
+              <button onClick={() => setShowAllActivity((v) => !v)} style={{ background: "none", border: "none", color: C.amber, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                {showAllActivity ? "Show less" : `Show all (${Math.min(activity.length, 50)})`}
+              </button>
+            )}
+          </div>
+          {shownActivity.map((a) => (
+            <div key={a.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "7px 0", borderBottom: `1px solid ${C.line}`, fontSize: 13 }}>
+              <span style={{ color: C.ink }}>{prettyType(a.type)}</span>
+              <span style={{ color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>
+                {fmtShort(a.date)} · {a.duration}m{a.calories ? ` · ${a.calories} cal` : ""}
+              </span>
             </div>
           ))}
-          <button onClick={() => saveWorkoutAsRoutine(open)} style={primaryBtn}><ListChecks size={16} />Save as routine</button>
         </div>
-      );
-    }
-    return (
-      <div>
-        <Header title="History" sub={`${workouts.length} workouts${activity.length ? ` · ${activity.length} Apple Health sessions` : ""}`} />
-        {workouts.length === 0 && <div style={emptyBox}><div style={{ color: C.muted }}>Nothing logged yet. Start a workout or import your Strong history.</div></div>}
-        {activity.length > 0 && (
-          <div style={{ ...cardStatic, marginBottom: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <div style={{ color: C.muted, fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4 }}>
-                <Heart size={11} style={{ verticalAlign: -1, marginRight: 4 }} />Apple Health activity
+      )}
+      {workouts.map((w) => {
+        const totalSets = w.exercises.reduce((a, e) => a + e.sets.length, 0);
+        const vol = w.exercises.reduce((a, e) => a + e.sets.reduce((x, s) => x + s.weight * s.reps, 0), 0);
+        const wPRs = prMap.get(w.id) || [];
+        return (
+          <div key={w.id} onClick={() => setOpenWorkoutId(w.id)} style={{ ...cardStatic, marginBottom: 10, cursor: "pointer" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+              <div>
+                <div style={{ color: C.ink, fontSize: 15, fontWeight: 600 }}>
+                  {w.name} {w.imported && <span style={{ fontSize: 10, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: "1px 5px", marginLeft: 4 }}>imported</span>}
+                </div>
+                <div style={{ color: C.muted, fontSize: 12 }}>{fmtDate(w.date)}{w.gym ? ` · ${gymName(w.gym)}` : ""}</div>
               </div>
-              {activity.length > 5 && (
-                <button onClick={() => setShowAllActivity((v) => !v)} style={{ background: "none", border: "none", color: C.amber, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
-                  {showAllActivity ? "Show less" : `Show all (${Math.min(activity.length, 50)})`}
-                </button>
-              )}
+              <button onClick={(ev) => { ev.stopPropagation(); onDelete(w); }} style={miniBtn}><Trash2 size={14} /></button>
             </div>
-            {shownActivity.map((a) => (
-              <div key={a.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, padding: "7px 0", borderBottom: `1px solid ${C.line}`, fontSize: 13 }}>
-                <span style={{ color: C.ink }}>{prettyType(a.type)}</span>
-                <span style={{ color: C.muted, fontFamily: MONO, whiteSpace: "nowrap" }}>
-                  {fmtShort(a.date)} · {a.duration}m{a.calories ? ` · ${a.calories} cal` : ""}
-                </span>
+            <div style={{ display: "flex", gap: 16, marginTop: 8 }}>
+              <Stat label="Exercises" value={w.exercises.length} />
+              <Stat label="Sets" value={totalSets} />
+              <Stat label="Volume" value={Math.round(vol).toLocaleString()} unit={U} color={C.cyan} />
+            </div>
+            {wPRs.length > 0 && (
+              <div style={{ marginTop: 8, color: C.pr, fontSize: 12, fontWeight: 700 }}>
+                🏆 {wPRs.length} PR{wPRs.length > 1 ? "s" : ""}: {[...new Set(wPRs.map((p) => p.name))].join(", ")}
               </div>
-            ))}
+            )}
+            <div style={{ marginTop: 8, color: C.muted, fontSize: 12 }}>
+              {w.exercises.map((e) => e.name).join(" · ")}
+            </div>
           </div>
-        )}
-        {workouts.map((w) => {
-          const totalSets = w.exercises.reduce((a, e) => a + e.sets.length, 0);
-          const vol = w.exercises.reduce((a, e) => a + e.sets.reduce((x, s) => x + s.weight * s.reps, 0), 0);
-          const wPRs = prMap.get(w.id) || [];
-          return (
-            <div key={w.id} onClick={() => setOpenWorkoutId(w.id)} style={{ ...cardStatic, marginBottom: 10, cursor: "pointer" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                <div>
-                  <div style={{ color: C.ink, fontSize: 15, fontWeight: 600 }}>
-                    {w.name} {w.imported && <span style={{ fontSize: 10, color: C.muted, border: `1px solid ${C.line}`, borderRadius: 6, padding: "1px 5px", marginLeft: 4 }}>imported</span>}
-                  </div>
-                  <div style={{ color: C.muted, fontSize: 12 }}>{fmtDate(w.date)}{w.gym ? ` · ${gymName(w.gym)}` : ""}</div>
-                </div>
-                <button onClick={(ev) => { ev.stopPropagation(); deleteWorkout(w); }} style={miniBtn}><Trash2 size={14} /></button>
-              </div>
-              <div style={{ display: "flex", gap: 16, marginTop: 8 }}>
-                <Stat label="Exercises" value={w.exercises.length} />
-                <Stat label="Sets" value={totalSets} />
-                <Stat label="Volume" value={Math.round(vol).toLocaleString()} unit={U} color={C.cyan} />
-              </div>
-              {wPRs.length > 0 && (
-                <div style={{ marginTop: 8, color: C.pr, fontSize: 12, fontWeight: 700 }}>
-                  🏆 {wPRs.length} PR{wPRs.length > 1 ? "s" : ""}: {[...new Set(wPRs.map((p) => p.name))].join(", ")}
-                </div>
-              )}
-              <div style={{ marginTop: 8, color: C.muted, fontSize: 12 }}>
-                {w.exercises.map((e) => e.name).join(" · ")}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-    );
-  }
+        );
+      })}
+    </div>
+  );
+}
 
-  function ProgressScreen() {
-    const names = useMemo(() => {
-      const counts = {};
-      workouts.forEach((w) => w.exercises.forEach((e) => (counts[e.name] = (counts[e.name] || 0) + 1)));
-      return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([n]) => n);
-    }, [workouts]);
-    const [sel, setSel] = useState("");
-    const [query, setQuery] = useState("");
-    const [mode, setMode] = useState("exercise");
-    const [routineSel, setRoutineSel] = useState("");
-    const routineList = meta.routines || [];
-    const activeRoutine = routineList.find((r) => r.id === routineSel) || routineList[0] || null;
-    useEffect(() => {
-      if (!sel && names.length) setSel(names[0]);
-    }, [names, sel]);
-    const current = sel || names[0] || "";
-    // no search text: the 10 most-logged exercises; searching looks through all of them
-    const filtered = query ? names.filter((n) => n.toLowerCase().includes(query.toLowerCase())) : names.slice(0, 10);
-    const sessions = current ? setsForExercise(workouts, current) : [];
-    const data = sessions.map((s) => ({ d: fmtShort(s.date), e1rm: Math.round(s.e1rm), top: Math.max(...s.sets.map((x) => x.weight)) }));
-    const bestE = sessions.length ? Math.max(...sessions.map((s) => s.e1rm)) : 0;
-    const bestW = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.weight))) : 0;
-    const maxR = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.reps))) : 0;
-    const target = current ? suggestTarget(workouts, current, settings) : null;
+function ProgressScreen({ workouts, meta, settings, U }) {
+  const names = useMemo(() => {
+    const counts = {};
+    workouts.forEach((w) => w.exercises.forEach((e) => (counts[e.name] = (counts[e.name] || 0) + 1)));
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  }, [workouts]);
+  const [sel, setSel] = useState("");
+  const [query, setQuery] = useState("");
+  const [mode, setMode] = useState("exercise");
+  const [routineSel, setRoutineSel] = useState("");
+  const routineList = meta.routines || [];
+  const activeRoutine = routineList.find((r) => r.id === routineSel) || routineList[0] || null;
+  useEffect(() => {
+    if (!sel && names.length) setSel(names[0]);
+  }, [names, sel]);
+  const current = sel || names[0] || "";
+  // no search text: the 10 most-logged exercises; searching looks through all of them
+  const filtered = query ? names.filter((n) => n.toLowerCase().includes(query.toLowerCase())) : names.slice(0, 10);
+  const sessions = current ? setsForExercise(workouts, current) : [];
+  const data = sessions.map((s) => ({ d: fmtShort(s.date), e1rm: Math.round(s.e1rm), top: Math.max(...s.sets.map((x) => x.weight)) }));
+  const bestE = sessions.length ? Math.max(...sessions.map((s) => s.e1rm)) : 0;
+  const bestW = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.weight))) : 0;
+  const maxR = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.reps))) : 0;
+  const target = current ? suggestTarget(workouts, current, settings) : null;
 
-    if (!names.length)
-      return (
-        <div>
-          <Header title="Progress" />
-          <div style={emptyBox}><div style={{ color: C.muted }}>Log or import workouts to see your strength curve.</div></div>
-        </div>
-      );
-
+  if (!names.length)
     return (
       <div>
         <Header title="Progress" />
-        <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
-          {[["exercise", "Exercises"], ["routine", "Routines"]].map(([k, label]) => (
-            <button key={k} onClick={() => setMode(k)} style={{ flex: 1, padding: "8px 12px", borderRadius: 999, border: `1px solid ${mode === k ? C.amber : C.line}`, background: mode === k ? C.amberDim : C.surface, color: mode === k ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
-              {label}
-            </button>
-          ))}
-        </div>
-        {mode === "routine" ? (
-          <div>
-            {!routineList.length ? (
-              <div style={emptyBox}><div style={{ color: C.muted }}>No routines yet. Build one to see its charts together.</div></div>
-            ) : (
-              <>
-                <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 6, marginBottom: 10 }}>
-                  {routineList.map((r) => {
-                    const on = activeRoutine && activeRoutine.id === r.id;
-                    return (
-                      <button key={r.id} onClick={() => setRoutineSel(r.id)} style={{ whiteSpace: "nowrap", padding: "8px 12px", borderRadius: 999, border: `1px solid ${on ? C.amber : C.line}`, background: on ? C.amberDim : C.surface, color: on ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
-                        {r.name}
-                      </button>
-                    );
-                  })}
-                </div>
-                {(activeRoutine.exercises || []).map((ex) => {
-                  const ss = setsForExercise(workouts, ex.name);
-                  const dd = ss.map((x) => ({ d: fmtShort(x.date), e1rm: Math.round(x.e1rm) }));
-                  const first = ss.length ? Math.round(ss[0].e1rm) : 0;
-                  const last = ss.length ? Math.round(ss[ss.length - 1].e1rm) : 0;
+        <div style={emptyBox}><div style={{ color: C.muted }}>Log or import workouts to see your strength curve.</div></div>
+      </div>
+    );
+
+  return (
+    <div>
+      <Header title="Progress" />
+      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+        {[["exercise", "Exercises"], ["routine", "Routines"]].map(([k, label]) => (
+          <button key={k} onClick={() => setMode(k)} style={{ flex: 1, padding: "8px 12px", borderRadius: 999, border: `1px solid ${mode === k ? C.amber : C.line}`, background: mode === k ? C.amberDim : C.surface, color: mode === k ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === "routine" ? (
+        <div>
+          {!routineList.length ? (
+            <div style={emptyBox}><div style={{ color: C.muted }}>No routines yet. Build one to see its charts together.</div></div>
+          ) : (
+            <>
+              <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 6, marginBottom: 10 }}>
+                {routineList.map((r) => {
+                  const on = activeRoutine && activeRoutine.id === r.id;
                   return (
-                    <div key={ex.name} style={{ ...cardStatic, marginBottom: 10 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
-                        <div style={{ color: C.ink, fontSize: 14, fontWeight: 600 }}>{ex.name}</div>
-                        {ss.length > 0 && (
-                          <div style={{ color: last >= first ? C.cyan : C.muted, fontSize: 12, whiteSpace: "nowrap" }}>
-                            {first}→{last}{U} e1RM
-                          </div>
-                        )}
-                      </div>
-                      {dd.length > 1 ? (
-                        <div style={{ height: 110 }}>
-                          <ResponsiveContainer width="100%" height="100%">
-                            <LineChart data={dd} margin={{ top: 4, right: 8, left: -22, bottom: 0 }}>
-                              <CartesianGrid stroke={C.line} vertical={false} />
-                              <XAxis dataKey="d" tick={{ fill: C.muted, fontSize: 9 }} tickLine={false} axisLine={{ stroke: C.line }} />
-                              <YAxis tick={{ fill: C.muted, fontSize: 9 }} tickLine={false} axisLine={false} width={40} domain={["auto", "auto"]} />
-                              <Tooltip contentStyle={{ background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 10, color: C.ink }} labelStyle={{ color: C.muted }} />
-                              <Line type="monotone" dataKey="e1rm" stroke={C.amber} strokeWidth={2} dot={{ r: 2, fill: C.amber }} />
-                            </LineChart>
-                          </ResponsiveContainer>
-                        </div>
-                      ) : (
-                        <div style={{ color: C.muted, fontSize: 12 }}>Need two logged sessions to chart a trend.</div>
-                      )}
-                    </div>
+                    <button key={r.id} onClick={() => setRoutineSel(r.id)} style={{ whiteSpace: "nowrap", padding: "8px 12px", borderRadius: 999, border: `1px solid ${on ? C.amber : C.line}`, background: on ? C.amberDim : C.surface, color: on ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
+                      {r.name}
+                    </button>
                   );
                 })}
-              </>
-            )}
-          </div>
-        ) : (<>
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 12 }}>
-          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-            <Search size={16} color={C.muted} />
-            <input
-              type="text"
-              placeholder="Search all exercises…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              style={{ flex: 1, border: `1px solid ${C.line}`, borderRadius: 14, padding: "10px 12px", fontSize: 14, color: C.ink, background: C.surface }}
-            />
-            {query && (
-              <button onClick={() => setQuery("")} style={{ background: "none", border: "none", padding: 4, cursor: "pointer" }} aria-label="Clear filter">
-                <X size={16} color={C.muted} />
-              </button>
-            )}
-          </div>
-          <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 6 }}>
-            {filtered.map((n) => (
-              <button key={n} onClick={() => setSel(n)} style={{ whiteSpace: "nowrap", padding: "8px 12px", borderRadius: 999, border: `1px solid ${current === n ? C.amber : C.line}`, background: current === n ? C.amberDim : C.surface, color: current === n ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
-                {n}
-              </button>
-            ))}
-            {!filtered.length && <div style={{ color: C.muted, fontSize: 13, padding: "8px 4px" }}>No exercises match.</div>}
-          </div>
-        </div>
-
-        <div style={{ ...cardStatic, marginBottom: 12 }}>
-          <div style={{ display: "flex", gap: 16 }}>
-            <Stat label="Best e1RM" value={Math.round(bestE)} unit={U} color={C.amber} />
-            <Stat label="Top weight" value={bestW} unit={U} />
-            <Stat label="Max reps" value={maxR} color={C.cyan} />
-          </div>
-          {target && (
-            <div style={{ marginTop: 12, padding: "10px 12px", background: C.cyanDim, borderRadius: 10, color: C.cyan, fontSize: 13 }}>
-              <Flame size={14} style={{ verticalAlign: -2, marginRight: 4 }} />
-              Next: <b>{target.sets}×{target.reps} @ {target.weight}{U}</b> — {target.note}
-            </div>
+              </div>
+              {(activeRoutine.exercises || []).map((ex) => {
+                const ss = setsForExercise(workouts, ex.name);
+                const dd = ss.map((x) => ({ d: fmtShort(x.date), e1rm: Math.round(x.e1rm) }));
+                const first = ss.length ? Math.round(ss[0].e1rm) : 0;
+                const last = ss.length ? Math.round(ss[ss.length - 1].e1rm) : 0;
+                return (
+                  <div key={ex.name} style={{ ...cardStatic, marginBottom: 10 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 6 }}>
+                      <div style={{ color: C.ink, fontSize: 14, fontWeight: 600 }}>{ex.name}</div>
+                      {ss.length > 0 && (
+                        <div style={{ color: last >= first ? C.cyan : C.muted, fontSize: 12, whiteSpace: "nowrap" }}>
+                          {first}→{last}{U} e1RM
+                        </div>
+                      )}
+                    </div>
+                    {dd.length > 1 ? (
+                      <div style={{ height: 110 }}>
+                        <ResponsiveContainer width="100%" height="100%">
+                          <LineChart data={dd} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+                            <CartesianGrid stroke={C.line} vertical={false} />
+                            <XAxis dataKey="d" tick={{ fill: C.muted, fontSize: 9 }} tickLine={false} axisLine={{ stroke: C.line }} />
+                            <YAxis tick={{ fill: C.muted, fontSize: 9 }} tickLine={false} axisLine={false} width={34} {...yAxis(dd.map((x) => x.e1rm))} />
+                            <Tooltip contentStyle={{ background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 10, color: C.ink }} labelStyle={{ color: C.muted }} />
+                            <Line type="monotone" dataKey="e1rm" stroke={C.amber} strokeWidth={2} dot={{ r: 2, fill: C.amber }} />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </div>
+                    ) : (
+                      <div style={{ color: C.muted, fontSize: 12 }}>Need two logged sessions to chart a trend.</div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
           )}
         </div>
-
-        {data.length > 1 ? (
-          <div style={{ ...cardStatic, height: 240 }}>
-            <div style={{ color: C.muted, fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 8 }}>Estimated 1RM over time</div>
-            <ResponsiveContainer width="100%" height="86%">
-              <LineChart data={data} margin={{ top: 4, right: 8, left: -18, bottom: 0 }}>
-                <CartesianGrid stroke={C.line} vertical={false} />
-                <XAxis dataKey="d" tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} axisLine={{ stroke: C.line }} />
-                <YAxis tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} axisLine={false} width={40} />
-                <Tooltip contentStyle={{ background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 10, color: C.ink }} labelStyle={{ color: C.muted }} />
-                <Line type="monotone" dataKey="e1rm" stroke={C.amber} strokeWidth={2.5} dot={{ r: 2, fill: C.amber }} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        ) : (
-          <div style={emptyBox}><div style={{ color: C.muted }}>Need at least two sessions of {current} to chart a trend.</div></div>
-        )}
-        </>)}
-      </div>
-    );
-  }
-
-  function RoutinesScreen() {
-    const RoutineCard = (r) => {
-      const isEditing = editingRoutineId === r.id;
-      return (
-        <div key={r.id} style={{ ...cardStatic, marginBottom: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-            {isEditing ? (
-              <input
-                autoFocus
-                value={editingName}
-                onChange={(e) => setEditingName(e.target.value)}
-                onBlur={() => {
-                  const name = editingName.trim();
-                  if (name) renameRoutine(r.id, name);
-                  setEditingRoutineId(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") e.currentTarget.blur();
-                  if (e.key === "Escape") setEditingRoutineId(null);
-                }}
-                style={{
-                  flex: 1, fontSize: 15, fontWeight: 600, color: C.ink, background: "transparent",
-                  border: "none", borderBottom: `1.5px solid ${C.amber}`, outline: "none", padding: "2px 0",
-                }}
-              />
-            ) : (
-              <div
-                onClick={() => { setEditingRoutineId(r.id); setEditingName(r.name); }}
-                style={{ color: C.ink, fontSize: 15, fontWeight: 600, cursor: "text", display: "flex", alignItems: "center", gap: 6 }}
-              >
-                {r.name}
-                <Pencil size={11} color={C.muted} />
-              </div>
-            )}
-            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-              <button onClick={() => startSession(r)} style={{ ...miniBtn, color: C.amber, borderColor: C.amber }}><Play size={14} /></button>
-              <button onClick={() => deleteRoutine(r)} style={miniBtn}><Trash2 size={14} /></button>
-            </div>
-          </div>
-          <div style={{ marginTop: 8 }}>
-            {r.exercises.map((e, i) => (
-              <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", color: C.muted, fontSize: 13 }}>
-                <span style={{ color: C.ink }}>{e.name}</span>
-                <span style={{ fontFamily: MONO }}>{e.sets}×{e.reps}</span>
-              </div>
-            ))}
-          </div>
+      ) : (<>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 12 }}>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <Search size={16} color={C.muted} />
+          <input
+            type="text"
+            placeholder="Search all exercises…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ flex: 1, border: `1px solid ${C.line}`, borderRadius: 14, padding: "10px 12px", fontSize: 14, color: C.ink, background: C.surface }}
+          />
+          {query && (
+            <button onClick={() => setQuery("")} style={{ background: "none", border: "none", padding: 4, cursor: "pointer" }} aria-label="Clear filter">
+              <X size={16} color={C.muted} />
+            </button>
+          )}
         </div>
-      );
-    };
+        <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 6 }}>
+          {filtered.map((n) => (
+            <button key={n} onClick={() => setSel(n)} style={{ whiteSpace: "nowrap", padding: "8px 12px", borderRadius: 999, border: `1px solid ${current === n ? C.amber : C.line}`, background: current === n ? C.amberDim : C.surface, color: current === n ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
+              {n}
+            </button>
+          ))}
+          {!filtered.length && <div style={{ color: C.muted, fontSize: 13, padding: "8px 4px" }}>No exercises match.</div>}
+        </div>
+      </div>
+
+      <div style={{ ...cardStatic, marginBottom: 12 }}>
+        <div style={{ display: "flex", gap: 16 }}>
+          <Stat label="Best e1RM" value={Math.round(bestE)} unit={U} color={C.amber} />
+          <Stat label="Top weight" value={bestW} unit={U} />
+          <Stat label="Max reps" value={maxR} color={C.cyan} />
+        </div>
+        {target && (
+          <div style={{ marginTop: 12, padding: "10px 12px", background: C.cyanDim, borderRadius: 10, color: C.cyan, fontSize: 13 }}>
+            <Flame size={14} style={{ verticalAlign: -2, marginRight: 4 }} />
+            Next: <b>{target.sets}×{target.reps} @ {target.weight}{U}</b> — {target.note}
+          </div>
+        )}
+      </div>
+
+      {data.length > 1 ? (
+        <div style={{ ...cardStatic, height: 240 }}>
+          <div style={{ color: C.muted, fontSize: 11, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 8 }}>Estimated 1RM over time</div>
+          <ResponsiveContainer width="100%" height="86%">
+            <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid stroke={C.line} vertical={false} />
+              <XAxis dataKey="d" tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} axisLine={{ stroke: C.line }} />
+              <YAxis tick={{ fill: C.muted, fontSize: 10 }} tickLine={false} axisLine={false} width={36} {...yAxis(data.map((x) => x.e1rm))} />
+              <Tooltip contentStyle={{ background: C.surface2, border: `1px solid ${C.line}`, borderRadius: 10, color: C.ink }} labelStyle={{ color: C.muted }} />
+              <Line type="monotone" dataKey="e1rm" stroke={C.amber} strokeWidth={2.5} dot={{ r: 2, fill: C.amber }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      ) : (
+        <div style={emptyBox}><div style={{ color: C.muted }}>Need at least two sessions of {current} to chart a trend.</div></div>
+      )}
+      </>)}
+    </div>
+  );
+}
+
+function RoutinesScreen({ meta, onStart, onDelete, onRename, onLoadStarters }) {
+  const [editingRoutineId, setEditingRoutineId] = useState(null);
+  const [editingName, setEditingName] = useState("");
+  const RoutineCard = (r) => {
+    const isEditing = editingRoutineId === r.id;
     return (
-      <div>
-        <Header title="Routines" sub={`${meta.routines.length} saved`} />
-        {meta.routines.length === 0 && (
-          <div style={emptyBox}>
-            <div style={{ color: C.ink, fontWeight: 600 }}>No routines yet</div>
-            <div style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>Load starters built from your history, or finish any workout and tap “Save as routine.”</div>
-            <button onClick={loadStarters} style={{ ...primaryBtn, marginTop: 14 }}>Load starter routines (Main + HOA)</button>
-          </div>
-        )}
-        {meta.gyms.map((g) => {
-          const rs = meta.routines.filter((r) => (r.gym || "main") === g.id);
-          if (!rs.length) return null;
-          return (
-            <div key={g.id}>
-              <SubLabel>{g.name}</SubLabel>
-              {rs.map(RoutineCard)}
+      <div key={r.id} style={{ ...cardStatic, marginBottom: 10 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          {isEditing ? (
+            <input
+              autoFocus
+              value={editingName}
+              onChange={(e) => setEditingName(e.target.value)}
+              onBlur={() => {
+                const name = editingName.trim();
+                if (name) onRename(r.id, name);
+                setEditingRoutineId(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                if (e.key === "Escape") setEditingRoutineId(null);
+              }}
+              style={{
+                flex: 1, fontSize: 15, fontWeight: 600, color: C.ink, background: "transparent",
+                border: "none", borderBottom: `1.5px solid ${C.amber}`, outline: "none", padding: "2px 0",
+              }}
+            />
+          ) : (
+            <div
+              onClick={() => { setEditingRoutineId(r.id); setEditingName(r.name); }}
+              style={{ color: C.ink, fontSize: 15, fontWeight: 600, cursor: "text", display: "flex", alignItems: "center", gap: 6 }}
+            >
+              {r.name}
+              <Pencil size={11} color={C.muted} />
             </div>
-          );
-        })}
-        <div style={{ color: C.muted, fontSize: 12, marginTop: 8 }}>
-          To edit a routine: start it, adjust exercises in the session, then “Save as routine.”
+          )}
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            <button onClick={() => onStart(r)} style={{ ...miniBtn, color: C.amber, borderColor: C.amber }}><Play size={14} /></button>
+            <button onClick={() => onDelete(r)} style={miniBtn}><Trash2 size={14} /></button>
+          </div>
+        </div>
+        <div style={{ marginTop: 8 }}>
+          {r.exercises.map((e, i) => (
+            <div key={i} style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", color: C.muted, fontSize: 13 }}>
+              <span style={{ color: C.ink }}>{e.name}</span>
+              <span style={{ fontFamily: MONO }}>{e.sets}×{e.reps}</span>
+            </div>
+          ))}
         </div>
       </div>
     );
-  }
+  };
+  return (
+    <div>
+      <Header title="Routines" sub={`${meta.routines.length} saved`} />
+      {meta.routines.length === 0 && (
+        <div style={emptyBox}>
+          <div style={{ color: C.ink, fontWeight: 600 }}>No routines yet</div>
+          <div style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>Load starters built from your history, or finish any workout and tap “Save as routine.”</div>
+          <button onClick={onLoadStarters} style={{ ...primaryBtn, marginTop: 14 }}>Load starter routines (Main + HOA)</button>
+        </div>
+      )}
+      {meta.gyms.map((g) => {
+        const rs = meta.routines.filter((r) => (r.gym || "main") === g.id);
+        if (!rs.length) return null;
+        return (
+          <div key={g.id}>
+            <SubLabel>{g.name}</SubLabel>
+            {rs.map(RoutineCard)}
+          </div>
+        );
+      })}
+      <div style={{ color: C.muted, fontSize: 12, marginTop: 8 }}>
+        To edit a routine: start it, adjust exercises in the session, then “Save as routine.”
+      </div>
+    </div>
+  );
 }
 
 /* ------------------------------ shells/atoms ----------------------------- */
@@ -1511,6 +1582,7 @@ function FileButton({ label, accept, onFile, icon: Icon = Upload, style }) {
 /* styles */
 const primaryBtn = { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, background: C.amber, color: C.onAccent, border: "none", borderRadius: 16, padding: "14px", fontSize: 15, fontWeight: 700, cursor: "pointer", margin: "4px 0", boxShadow: "0 2px 8px rgba(37,99,235,.22)" };
 const ghostBtn = { display: "flex", alignItems: "center", gap: 6, background: C.surface, color: C.ink, border: `1px solid ${C.line}`, borderRadius: 12, padding: "10px 14px", fontSize: 13, cursor: "pointer" };
+const sheetBtn = { ...ghostBtn, justifyContent: "center", padding: "13px", borderRadius: 14, fontSize: 14, fontWeight: 600 };
 const card = { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: C.surface, border: `1px solid ${C.line}`, borderRadius: 16, padding: "14px", marginBottom: 10, cursor: "pointer", textAlign: "left", boxShadow: C.shadow };
 const cardStatic = { background: C.surface, border: `1px solid ${C.line}`, borderRadius: 16, padding: "14px", boxShadow: C.shadow };
 const rowBtn = { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", background: "transparent", border: "none", borderBottom: `1px solid ${C.line}`, padding: "12px 2px", cursor: "pointer", textAlign: "left" };

@@ -9,6 +9,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { C, MONO } from "../lib/theme";
 import { setsForExercise } from "../lib/helpers";
+import { setCounts } from "../lib/session.ts";
 import SwipeableRow from "./SwipeableRow";
 
 function lastSummary(workouts, name) {
@@ -62,7 +63,7 @@ function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
             <div style={{ fontSize: 15, fontWeight: 700, color: C.ink, letterSpacing: "-0.015em" }}>{ex.name}</div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
               <span style={{
-                fontSize: 10, fontWeight: 700, color: accent, textTransform: "uppercase", letterSpacing: "0.06em",
+                fontSize: 10, fontWeight: 700, color: isDone || isActive ? accent : C.ink, textTransform: "uppercase", letterSpacing: "0.06em",
                 background: isDone ? "#F0FDF4" : isActive ? C.amberDim : C.surface2, padding: "2px 6px", borderRadius: 4,
               }}>
                 {isDone ? "Done" : isActive ? `${doneCt}/${ex.sets.length} sets` : (group?.group || "Other")}
@@ -90,7 +91,7 @@ function ExerciseCard({ ex, ei, group, workouts, onOpen, onRemove }) {
   );
 }
 
-export default function WorkoutListScreen({ session, workouts, catalog, onOpen, onReorder, onRemoveExercise, onAddExercise, onSaveAsRoutine, onDiscard }) {
+export default function WorkoutListScreen({ session, workouts, catalog, onOpen, onReorder, onRemoveExercise, onAddExercise, onSaveAsRoutine, onDiscard, onFinish }) {
   const [search, setSearch] = useState("");
 
   const groupByName = useMemo(() => {
@@ -107,8 +108,7 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
       })
     : session.exercises;
 
-  const totalSets = session.exercises.reduce((a, ex) => a + ex.sets.length, 0);
-  const doneSets = session.exercises.reduce((a, ex) => a + ex.sets.filter((s) => s.done).length, 0);
+  const { total: totalSets, done: doneSets, unchecked } = setCounts(session);
   const completedEx = session.exercises.filter((ex) => ex.sets.length > 0 && ex.sets.every((s) => s.done)).length;
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -126,8 +126,8 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
   const ctaLabel = empty ? "Add an exercise" : doneSets === 0 ? "Start Workout →" : doneSets < totalSets ? "Resume Workout →" : "Review & Finish ✓";
   const startCta = () => {
     if (empty) return onAddExercise();
-    const firstIncomplete = session.exercises.findIndex((ex) => ex.sets.some((s) => !s.done));
-    onOpen(firstIncomplete >= 0 ? firstIncomplete : 0);
+    if (unchecked === 0) return onFinish();
+    onOpen(session.exercises.findIndex((ex) => ex.sets.some((s) => !s.done)));
   };
 
   return (
@@ -206,11 +206,23 @@ export default function WorkoutListScreen({ session, workouts, catalog, onOpen, 
         </button>
       </div>
 
-      <div style={{ position: "fixed", bottom: "calc(64px + env(safe-area-inset-bottom))", left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 35 }}>
+      <div style={{ position: "fixed", bottom: "calc(64px + env(safe-area-inset-bottom))", left: 0, right: 0, maxWidth: 480, margin: "0 auto", padding: "0 16px", zIndex: 35, display: "flex", gap: 10 }}>
+        {doneSets > 0 && unchecked > 0 && (
+          <button
+            onClick={onFinish}
+            style={{
+              flex: 1, height: 52, padding: "0 8px", border: `1px solid ${C.line}`, borderRadius: 13, cursor: "pointer",
+              background: C.surface, color: C.ink, fontSize: 15, fontWeight: 800, letterSpacing: "-0.01em", boxShadow: "0 6px 20px rgba(0,0,0,.18)",
+            }}
+          >
+            Finish
+            <div style={{ fontSize: 11, fontWeight: 500, color: C.muted, letterSpacing: 0 }}>{unchecked} unchecked {unchecked === 1 ? "set" : "sets"} not saved</div>
+          </button>
+        )}
         <button
           onClick={startCta}
           style={{
-            width: "100%", padding: "14px", border: "none", borderRadius: 13, fontSize: 15, fontWeight: 800,
+            flex: 1, height: 52, border: "none", borderRadius: 13, fontSize: 15, fontWeight: 800,
             cursor: "pointer", letterSpacing: "-0.01em", color: "#fff",
             background: doneSets === 0 ? C.ink : doneSets < totalSets ? C.amber : C.good,
             boxShadow: "0 6px 20px rgba(0,0,0,.18)",
