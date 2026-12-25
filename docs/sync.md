@@ -22,7 +22,11 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
 
 ## Merge rules (`src/sync/merge.ts`, pure, tested)
 - **workouts:** union by id; they are never edited, only added or deleted. Deletes are tombstones.
-- **routines:** union by id, later `updated` wins; a delete beats any older edit.
+  "Fix this workout" (newest workout only, `src/lib/fixWorkout.ts`) is a delete plus an add: tombstone the old id, same
+  date, name and gym under a new id (`abc` -> `abc~2`, the same on every phone, so fixing it on two phones leaves one).
+- **routines:** union by id, later `updated` wins; a delete beats any older edit. An exercise in a routine may carry
+  `setAt` (ms): its numbers were changed in the routine editor or by a coach tweak. If that is later than the exercise's last
+  logged session, the next workout starts at them; otherwise workouts start at last time's sets (`src/lib/prefill.ts`).
 - **settings:** the whole object, later `settingsAt` wins. **customExercises** by name, **gyms** by id.
 - **activity:** union by id. **activeGym:** per device, never synced.
 - A rolled-up ("compact") workout beats its full twin.

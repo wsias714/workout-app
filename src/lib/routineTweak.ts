@@ -1,5 +1,6 @@
 /* Apply one coach tweak to a routine. Pure. Edits the stored weight (and optionally reps) of one exercise and
-   stamps `updated`, so sync merge treats it as a normal routine edit (docs/sync.md). Returns the same array when
+   stamps `updated`, so sync merge treats it as a normal routine edit (docs/sync.md), and `setAt`, so the next workout
+   starts at the new numbers instead of last time's (lib/prefill.ts). Returns the same array when
    the routine or exercise is gone. The phone shows from -> to and the lifter taps Apply. */
 
 export interface TweakLike { routine: string; exercise: string; weight: number; reps?: number }
@@ -10,7 +11,7 @@ export function applyTweak<R extends RoutineLike>(routines: R[], t: TweakLike, n
   if (!r) return routines;
   const hit = r.exercises.findIndex((e) => !!e && typeof e === "object" && (e as { name?: unknown }).name === t.exercise);
   if (hit < 0) return routines;
-  const exercises = r.exercises.map((e, i) => (i === hit ? { ...(e as object), weight: t.weight, ...(t.reps ? { reps: t.reps } : {}) } : e));
+  const exercises = r.exercises.map((e, i) => (i === hit ? { ...(e as object), weight: t.weight, ...(t.reps ? { reps: t.reps } : {}), setAt: now } : e));
   return routines.map((x) => (x.id === r.id ? { ...x, exercises, updated: now } : x));
 }
 

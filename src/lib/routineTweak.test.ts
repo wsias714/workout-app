@@ -7,9 +7,9 @@ const routines = [
   { id: "r2", name: "Other", exercises: [{ name: "Squat", sets: 3, reps: 8, weight: 200 }] },
 ];
 
-test("changes only the named exercise in the named routine and stamps updated", () => {
+test("changes only the named exercise in the named routine and stamps updated and setAt", () => {
   const out = applyTweak(routines, { routine: "r1", exercise: "Squat", weight: 260, reps: 8 }, 99);
-  assert.deepEqual(out[0].exercises[0], { name: "Squat", sets: 3, reps: 8, weight: 260 });
+  assert.deepEqual(out[0].exercises[0], { name: "Squat", sets: 3, reps: 8, weight: 260, setAt: 99 });
   assert.deepEqual(out[0].exercises[1], routines[0].exercises[1]);
   assert.equal(out[0].updated, 99);
   assert.equal(out[1], routines[1]);
