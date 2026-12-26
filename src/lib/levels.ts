@@ -1,6 +1,7 @@
 /* Turns the log, the exams and the "About you" answers into one status per muscle: a level (only from a free-weight,
    bodyweight or standard test with a published table) or the person's own trend. The two are never mixed. */
 import type { BodyWeight, Exam, ExamResult, Profile, Workout } from "../sync/types.ts";
+import { examOf } from "./examId.ts";
 import { MUSCLES, muscleWork, type Muscle, type WorkOptions } from "./muscles.ts";
 import {
   LEVEL_NAMES, PEAK_AGE, convert, marksFor, place, roundUpTo, scoredMax, walkVo2, weightFor,
@@ -122,7 +123,11 @@ function examMarks(exams: Exam[], id: TestId, unit: Unit): Mark[] {
   }
   return out;
 }
-export const allMarks = (workouts: Workout[], body: Body, id: TestId) => [...logMarks(workouts, id), ...examMarks(body.exams, id, body.unit)];
+/** An exam still on file speaks for itself, so its workout copy is skipped. Delete the exam and the workout counts. */
+export function allMarks(workouts: Workout[], body: Body, id: TestId): Mark[] {
+  const exams = new Set(body.exams.map((e) => e.id));
+  return [...logMarks(workouts.filter((w) => !exams.has(examOf(w.id) ?? "")), id), ...examMarks(body.exams, id, body.unit)];
+}
 
 /** Best mark in the 12 weeks up to now or, when there is none, in the 12 weeks up to the last time it was done. */
 export function currentMark(marks: Mark[], now: number): { mark: Mark; stale: boolean } | null {
@@ -236,7 +241,7 @@ export function muscleTrend(workouts: Workout[], muscle: Muscle, now: number, op
       if (!muscleWork(e.name, opts)?.full.includes(muscle)) continue;
       const done = e.sets.filter((s) => s.reps > 0);
       if (!done.length) continue;
-      const key = `${w.gym ?? ""}|${e.name}`;
+      const key = `${w.gym || "main"}|${e.name}`;
       const g = groups.get(key) ?? { exercise: e.name, gym: w.gym, recent: 0, rows: [] };
       if (t >= from) g.recent++;
       g.rows.push({

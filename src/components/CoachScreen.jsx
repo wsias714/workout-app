@@ -14,7 +14,7 @@ import { Segments, Title } from "./coach/ui";
 const place = { segment: "body", view: null, scroll: 0 };
 
 /** `view` is a page on top of the three segments: a muscle, about you, sources, an exam session or one test. */
-export default function CoachScreen({ workouts, meta, setMeta, ...notes }) {
+export default function CoachScreen({ workouts, meta, setMeta, setLib, flash, ...notes }) {
   const [segment, setSegment] = useState(place.segment);
   const [view, setView] = useState(place.view);
 
@@ -36,7 +36,7 @@ export default function CoachScreen({ workouts, meta, setMeta, ...notes }) {
   const workOpts = useMemo(() => ({ sorted, custom: customExercises }), [sorted, customExercises]);
   const statuses = useMemo(() => muscleStatuses(workouts, body), [workouts, body]);
 
-  const shared = { workouts, body, statuses, workOpts, setMeta, go };
+  const shared = { workouts, body, statuses, workOpts, setMeta, setLib, flash, go };
   const exam = view?.exam && body.exams.find((e) => e.id === view.exam); // gone if it was deleted on another phone
 
   if (view?.kind === "muscle") return <MuscleScreen id={view.id} gymName={(id) => gyms.find((g) => g.id === id)?.name} {...shared} />;

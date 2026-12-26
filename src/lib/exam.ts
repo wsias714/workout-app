@@ -1,6 +1,7 @@
 /* The fitness exam: 12 tests over two sessions, every 12 weeks. Raw results are saved; levels are computed. */
 import type { Exam, ExamResult, Workout } from "../sync/types.ts";
 import { DAY, gripKg, logMarks, scoreValue, tableAge, walkScore, type Body, type Scored, type TestId } from "./levels.ts";
+import { isExamWorkout } from "./examId.ts";
 import { HANG_MILESTONE, convert, oneLegAverage, oneLegStatus, scoredMax, sitRiseStatus, type ScaleId, type Status } from "./standards.ts";
 
 export const EXAM_EVERY_DAYS = 84;
@@ -81,9 +82,10 @@ export const nextExamAt = (exams: Exam[]) => {
 /** The best set of the last 28 days for each test the log can answer: a barbell set of 3 to 8, or pull-ups. */
 export function prefill(workouts: Workout[], unit: "lb" | "kg", now: number): Partial<Record<ExamTestId, ExamResult>> {
   const out: Partial<Record<ExamTestId, ExamResult>> = {};
+  const log = workouts.filter((w) => !isExamWorkout(w)); // another exam's test is not this one's
   for (const t of EXAM_TESTS) {
     if (t.kind !== "lift" && t.id !== "pullups") continue;
-    const marks = logMarks(workouts, t.id as TestId, PREFILL_REPS).filter((m) => ms(m.date) >= now - PREFILL_DAYS * DAY && ms(m.date) <= now);
+    const marks = logMarks(log, t.id as TestId, PREFILL_REPS).filter((m) => ms(m.date) >= now - PREFILL_DAYS * DAY && ms(m.date) <= now);
     if (!marks.length) continue;
     const best = marks.reduce((a, b) => (b.value > a.value ? b : a));
     out[t.id] = {

@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { C, MONO } from "../../lib/theme";
-import { LOG_AS, TESTS, allMarks, currentMark, levelName, missingAnswers } from "../../lib/levels.ts";
+import { allMarks, currentMark, levelName, missingAnswers } from "../../lib/levels.ts";
 import { ONE_LEG_CAP, roundDownTo } from "../../lib/standards.ts";
 import { clock, filled, readResult, testById } from "../../lib/exam.ts";
-import { saveResult } from "../../lib/bodyMeta.ts";
+import { saveResultInLog } from "../../lib/examWorkout.ts";
 import { fmtShort } from "../../lib/helpers";
 import { Status } from "./ExamTab";
 import { Back, Choice, H2, NumberField, Swatch, Title, button, card, linkButton, small, softButton } from "./ui";
@@ -38,7 +38,7 @@ function Stopwatch({ cap, onStop }) {
   );
 }
 
-export default function ExamTest({ exam, id, workouts, body, setMeta, onDone, back }) {
+export default function ExamTest({ exam, id, workouts, body, setLib, onDone, back }) {
   const t = testById(id);
   const old = exam.results[id];
   const has = filled(old);
@@ -81,10 +81,10 @@ export default function ExamTest({ exam, id, workouts, body, setMeta, onDone, ba
   const live = !problem ? readResult(id, touched || !has ? result : old, body, exam) : null;
   const missing = missingAnswers(body);
 
-  const save = () => { setMeta((m) => saveResult(m, exam.id, id, result, Date.now())); onDone(); };
+  const save = () => { setLib((d) => saveResultInLog(d, exam.id, id, result, Date.now())); onDone(); };
   const clear = () => {
     if (!window.confirm(`Clear the ${t.title.toLowerCase()} result?`)) return;
-    setMeta((m) => saveResult(m, exam.id, id, { value: null, date: new Date().toISOString(), src: "exam" }, Date.now()));
+    setLib((d) => saveResultInLog(d, exam.id, id, { value: null, date: new Date().toISOString(), src: "exam" }, Date.now()));
     onDone();
   };
   const row = { display: "flex", gap: 12 };
@@ -163,7 +163,12 @@ export default function ExamTest({ exam, id, workouts, body, setMeta, onDone, ba
       <button onClick={save} disabled={!!problem} style={{ ...button, opacity: problem ? 0.45 : 1 }}>Save result</button>
       {has && <button onClick={clear} style={{ ...linkButton, width: "100%", color: C.bad, marginTop: 4 }}>Clear this result</button>}
       <div style={{ ...small, margin: "12px 0" }}>{t.crowd}</div>
-      {lift && <div style={{ ...small, marginBottom: 12 }}>This saves to the exam only. Log the set in a workout as {LOG_AS[id] ?? TESTS[id].label} if you want it in your history too.</div>}
+      {(lift || (t.kind === "reps" && variant !== "knees")) && (
+        <div style={{ ...small, marginBottom: 12 }}>
+          {exam.finished ? "This exam is finished: a correction here also updates its workout in History, unless you changed or deleted that workout."
+            : "When you finish the exam, the lifts you did in it are saved to History as one workout. Your next workout still starts from your last normal one."}
+        </div>
+      )}
     </div>
   );
 }

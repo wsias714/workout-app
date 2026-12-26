@@ -1,10 +1,12 @@
 /* What a set starts at. Rule: whatever was lifted last time, set by set. A routine's own numbers are used only
    when there is no history, or once after they were edited on purpose (`setAt`, see docs/sync.md). Pure. */
 
+import { isExamWorkout } from "./examId.ts";
+
 export interface PlanSet { weight: number; reps: number }
 export interface Plan { base: PlanSet[]; from: "last" | "routine" | "none"; date?: string; gym?: string }
 export interface RoutineExercise { name: string; sets?: number; reps?: number; weight?: number; setAt?: number }
-interface WorkoutLike { name: string; date: string; gym?: string; exercises: { name: string; n?: number; sets: PlanSet[] }[] }
+interface WorkoutLike { id?: string; name: string; date: string; gym?: string; exercises: { name: string; n?: number; sets: PlanSet[] }[] }
 interface RoutineLike { name: string; gym?: string; exercises: unknown[] }
 
 /** same = last time, weight = one increment more, reps = one rep more, lighter = about 10% off. */
@@ -13,10 +15,11 @@ export type Mode = "same" | "weight" | "reps" | "lighter";
 const gymOf = (x: { gym?: string }) => x.gym || "main";
 const round2 = (n: number) => +n.toFixed(2);
 
-/** The latest logged session of an exercise: at this gym if there is one, otherwise anywhere. */
+/** The latest logged session of an exercise: at this gym if there is one, otherwise anywhere. Exam sets don't count. */
 export function lastSession(workouts: WorkoutLike[], name: string, gym: string): { sets: PlanSet[]; date: string; gym: string } | null {
   let best: { sets: PlanSet[]; date: string; gym: string } | null = null;
   for (const w of workouts) {
+    if (isExamWorkout(w)) continue;
     const ex = w.exercises.find((e) => e.name === name && e.sets.some((s) => s.reps > 0));
     if (!ex) continue;
     const here = gymOf(w) === gym;
@@ -42,8 +45,8 @@ export function planFor(workouts: WorkoutLike[], re: RoutineExercise, gym: strin
   return { base, from: re.reps || re.weight ? "routine" : "none" };
 }
 
-/** The newest workout done at this gym; never another gym's, or repeating it would log it in the wrong place. */
-export const lastWorkoutAt = <W extends { gym?: string }>(newestFirst: W[], gym: string): W | null => newestFirst.find((w) => gymOf(w) === gym) ?? null;
+/** The newest workout done at this gym, exams aside; never another gym's, or repeating it would log it in the wrong place. */
+export const lastWorkoutAt = <W extends { id?: string; gym?: string }>(newestFirst: W[], gym: string): W | null => newestFirst.find((w) => gymOf(w) === gym && !isExamWorkout(w)) ?? null;
 
 /** Repeat last: the workout's exercises, carrying numbers edited since in the routine it came from (same name and gym). */
 export function repeatExercises(w: WorkoutLike, routines: RoutineLike[]): RoutineExercise[] {

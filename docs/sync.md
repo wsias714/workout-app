@@ -36,6 +36,10 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
   so the same day can be logged again.
 - **exams:** union by id. `results` merge per test, later `at` wins; `finished` and `bw` come from the later `updated`.
   Deleting an exam is final. Clearing one result saves `value: null` with a new `at`, it is not removed.
+- **Exam workout** (`src/lib/examWorkout.ts`): "Finish exam" also adds one workout, `exam_<examId>`, with the lifts done in the exam
+  (`src: "exam"`, never ones filled in from the log). Correcting a finished exam replaces it (tombstone, then `~2`) only while it still
+  holds exactly what the exam put there: one that was deleted or fixed by hand in History stays as it is. Deleting the exam keeps it.
+  Ids starting `exam_` are skipped by "last time", Repeat last and the exam's own fill-in from the log (`src/lib/examId.ts`).
 - **activity:** union by id. **activeGym:** per device, never synced.
 - A rolled-up ("compact") workout beats its full twin.
 - Strong CSV imports get deterministic ids, so importing the same CSV twice or on two phones can't duplicate.
@@ -51,6 +55,9 @@ One writer per file. Writes are rev-checked: on a conflict the app re-reads, mer
   on every device after the update; the only way to lose something is wiping the updated phone before it syncs again.
 - To add another tombstone kind, extend `TOMB_KINDS` in `merge.ts`: merge, prune and the change check all use it.
 - Exams are never rolled up (five are about 8 KB).
+
+- `node scripts/coach-levels.mjs <data.json>` prints the levels for the weekly AI coach. That text goes to outside model providers:
+  level names only, never a body weight, age, table, ratio, result or distance. Its test guards that.
 
 ## Size budget (`src/sync/archive.ts`)
 - `data.json`: stays under 1 MB (minified). Whole folder: under 25 MB. Settings shows both meters and warns at 70%.

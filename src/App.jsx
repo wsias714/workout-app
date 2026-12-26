@@ -28,6 +28,8 @@ import { adjust, currentMode, heaviestSet, lastWorkoutAt, planFor, refill, repea
 import { addHomeGym, hasHomeGym, HOME_GYM } from "./lib/homeGym.ts";
 import { HomeGymGuide, HomeGymOffer } from "./components/HomeGym";
 import { draftExercise, saveDraft } from "./lib/routineEdit.ts";
+import { isExamWorkout } from "./lib/examId.ts";
+import { atGym, gymChoice, isMachine } from "./lib/gymTrend.ts";
 import { fixWorkout, newestWorkout } from "./lib/fixWorkout.ts";
 import { useWakeLock } from "./lib/useWakeLock";
 import { yAxis } from "./lib/chartAxis.ts";
@@ -256,7 +258,7 @@ const STARTERS = {
 
 /* ----------------------- progression / analytics ------------------------- */
 function suggestTarget(workouts, name, settings) {
-  const sessions = setsForExercise(workouts, name);
+  const sessions = setsForExercise(workouts.filter((w) => !isExamWorkout(w)), name); // one test set is not a plan
   if (!sessions.length) return null;
   const last = sessions[sessions.length - 1];
   const working = last.sets;
@@ -1027,8 +1029,8 @@ export default function App() {
             onDelete={deleteWorkout} onSaveAsRoutine={saveWorkoutAsRoutine} onFix={(w) => { setFixing({ id: w.id, exercises: w.exercises }); window.scrollTo(0, 0); }}
           />
         )}
-        {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} />}
-        {tab === "coach" && <CoachScreen workouts={workouts} meta={meta} setMeta={setMeta} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
+        {tab === "progress" && <ProgressScreen workouts={workouts} meta={meta} settings={settings} U={U} gymName={gymName} />}
+        {tab === "coach" && <CoachScreen workouts={workouts} meta={meta} setMeta={setMeta} setLib={applyLib} flash={flash} activity={activity} onExport={exportJSON} review={coachReview} asked={coachQ.asked} onAsk={coachQ.ask} routines={meta.routines} onApplyTweak={applyCoachTweak} />}
         {tab === "routines" && (routineDraft
           ? <RoutineEditor draft={routineDraft} gyms={meta.gyms} unit={U} increment={settings.increment} onChange={setRoutineDraft} onAddExercise={() => setPicker("routine")} onSave={saveRoutine} onCancel={() => setRoutineDraft(null)} />
           : <RoutinesScreen meta={meta} U={U} onStart={startSession} onDelete={deleteRoutine} onEdit={(r) => { editRoutine(r); window.scrollTo(0, 0); }} onCopy={setCopying} onLoadStarters={loadStarters} />)}
@@ -1339,7 +1341,7 @@ function HistoryScreen({ workouts, activity, gymName, U, openWorkoutId, setOpenW
   );
 }
 
-function ProgressScreen({ workouts, meta, settings, U }) {
+function ProgressScreen({ workouts, meta, settings, U, gymName }) {
   const names = useMemo(() => {
     const counts = {};
     workouts.forEach((w) => w.exercises.forEach((e) => (counts[e.name] = (counts[e.name] || 0) + 1)));
@@ -1357,12 +1359,16 @@ function ProgressScreen({ workouts, meta, settings, U }) {
   const current = sel || names[0] || "";
   // no search text: the 10 most-logged exercises; searching looks through all of them
   const filtered = query ? names.filter((n) => n.toLowerCase().includes(query.toLowerCase())) : names.slice(0, 10);
-  const sessions = current ? setsForExercise(workouts, current) : [];
+  const [picked, setPicked] = useState(null); // {name, gym}: a gym chip tapped for that exercise; gym null = all
+  const choice = useMemo(() => gymChoice(workouts, current, meta.activeGym), [workouts, current, meta.activeGym]);
+  const gym = picked?.name === current && choice.options.includes(picked.gym) ? picked.gym : choice.start;
+  const shown = useMemo(() => atGym(workouts, gym), [workouts, gym]);
+  const sessions = current ? setsForExercise(shown, current) : [];
   const data = sessions.map((s) => ({ d: fmtShort(s.date), e1rm: Math.round(s.e1rm), top: Math.max(...s.sets.map((x) => x.weight)) }));
   const bestE = sessions.length ? Math.max(...sessions.map((s) => s.e1rm)) : 0;
   const bestW = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.weight))) : 0;
   const maxR = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.reps))) : 0;
-  const target = current ? suggestTarget(workouts, current, settings) : null;
+  const target = current ? suggestTarget(shown, current, settings) : null;
 
   if (!names.length)
     return (
@@ -1399,7 +1405,7 @@ function ProgressScreen({ workouts, meta, settings, U }) {
                 })}
               </div>
               {(activeRoutine.exercises || []).map((ex) => {
-                const ss = setsForExercise(workouts, ex.name);
+                const ss = setsForExercise(isMachine(ex.name) ? atGym(workouts, activeRoutine.gym || "main") : workouts, ex.name);
                 const dd = ss.map((x) => ({ d: fmtShort(x.date), e1rm: Math.round(x.e1rm) }));
                 const first = ss.length ? Math.round(ss[0].e1rm) : 0;
                 const last = ss.length ? Math.round(ss[ss.length - 1].e1rm) : 0;
@@ -1461,6 +1467,19 @@ function ProgressScreen({ workouts, meta, settings, U }) {
         </div>
       </div>
 
+      {choice.options.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ display: "flex", gap: 8, overflowX: "auto" }}>
+            {choice.options.map((g) => (
+              <button key={g ?? "all"} onClick={() => setPicked({ name: current, gym: g })} aria-pressed={gym === g} style={{ whiteSpace: "nowrap", minHeight: 40, padding: "8px 14px", borderRadius: 999, border: `1px solid ${gym === g ? C.amber : C.line}`, background: gym === g ? C.amberDim : C.surface, color: gym === g ? C.amber : C.muted, fontSize: 13, cursor: "pointer" }}>
+                {g === null ? "All gyms" : gymName(g)}
+              </button>
+            ))}
+          </div>
+          {isMachine(current) && <div style={{ color: C.muted, fontSize: 12, marginTop: 6 }}>Machines differ between gyms, so each gym has its own trend.</div>}
+        </div>
+      )}
+
       <div style={{ ...cardStatic, marginBottom: 12 }}>
         <div style={{ display: "flex", gap: 16 }}>
           <Stat label="Best e1RM" value={Math.round(bestE)} unit={U} color={C.amber} />
@@ -1489,7 +1508,7 @@ function ProgressScreen({ workouts, meta, settings, U }) {
           </ResponsiveContainer>
         </div>
       ) : (
-        <div style={emptyBox}><div style={{ color: C.muted }}>Need at least two sessions of {current} to chart a trend.</div></div>
+        <div style={emptyBox}><div style={{ color: C.muted }}>Need at least two sessions of {current}{gym !== null && choice.options.length > 0 ? ` at ${gymName(gym)}` : ""} to chart a trend.</div></div>
       )}
       </>)}
     </div>

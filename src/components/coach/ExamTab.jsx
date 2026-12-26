@@ -3,7 +3,8 @@ import { C, MONO } from "../../lib/theme";
 import { DAY, levelName, missingAnswers, weightNear } from "../../lib/levels.ts";
 import { LEVEL_NAMES } from "../../lib/standards.ts";
 import { EXAM_TESTS, countFilled, fillFromLog, filled, newestFirst, nextExamAt, openExam, prefill, previousResult, readResult } from "../../lib/exam.ts";
-import { addExam, deleteExam, finishExam } from "../../lib/bodyMeta.ts";
+import { addExam, deleteExam } from "../../lib/bodyMeta.ts";
+import { examExercises, finishExamInLog } from "../../lib/examWorkout.ts";
 import { uid } from "../../lib/helpers";
 import { H2, LEVEL_COLORS, Ladder, button, card, linkButton, rowStyle, small, softButton } from "./ui";
 
@@ -15,7 +16,7 @@ export const Status = ({ children }) => (
   <span style={{ fontSize: 12, fontWeight: 700, borderRadius: 99, padding: "4px 10px", background: C.surface2, color: C.ink, whiteSpace: "nowrap" }}>{children}</span>
 );
 
-export default function ExamTab({ workouts, body, setMeta, go }) {
+export default function ExamTab({ workouts, body, setMeta, setLib, flash, go }) {
   const { exams, now, unit } = body;
   const [asking, setAsking] = useState(false);
   const open = openExam(exams, now);
@@ -38,8 +39,14 @@ export default function ExamTab({ workouts, body, setMeta, go }) {
   const finish = () => {
     const left = EXAM_TESTS.length - countFilled(open);
     if (left && !window.confirm(`${left} of ${EXAM_TESTS.length} tests have no result. Finish the exam anyway?`)) return;
-    setMeta((m) => finishExam(m, open.id, Date.now()));
+    close(open);
   };
+  const close = (exam) => {
+    setLib((d) => finishExamInLog(d, exam.id, Date.now()));
+    flash(examExercises(exam, unit).length ? "Exam finished. Its lifts are in History." : "Exam finished.");
+  };
+  // it closed by itself after 14 days, so its lifts were never saved
+  const unsaved = latest && !open && !latest.finished && examExercises(latest, unit).length > 0;
 
   const dark = { ...card, background: C.ink, color: "#fff", border: "none" };
   const faint = { fontSize: 13.5, lineHeight: 1.45, color: "#D5D7DC", margin: "6px 0 12px" };
@@ -49,7 +56,7 @@ export default function ExamTab({ workouts, body, setMeta, go }) {
       {open ? (
         <div style={dark}>
           <div style={{ fontSize: 17, fontWeight: 700 }}>Exam {number(open)}: {countFilled(open)} of {EXAM_TESTS.length} done</div>
-          <div style={faint}>Started {day(open.started)}. Leave two days between the sessions. It closes on {day(new Date(open.started).getTime() + 14 * DAY)}, or when you finish it.</div>
+          <div style={faint}>Started {day(open.started)}. Leave two days between the sessions. It closes on {day(new Date(open.started).getTime() + 14 * DAY)}, or when you finish it. Finishing also saves its lifts to History.</div>
           {["A", "B"].map((s) => (
             <button key={s} onClick={() => go({ kind: "session", exam: open.id, session: s })} style={{ ...button, marginBottom: 8, ...(doneIn(open, s) === 6 && { background: "#2B2E35" }) }}>
               Session {s} · {doneIn(open, s)} of 6
@@ -79,6 +86,7 @@ export default function ExamTab({ workouts, body, setMeta, go }) {
         </div>
       )}
 
+      {unsaved && <button onClick={() => close(latest)} style={{ ...softButton, width: "100%", marginBottom: 12 }}>Save exam {number(latest)}'s lifts to History</button>}
       {latest ? <Results exam={latest} number={number(latest)} body={body} go={go} /> : <WhatIsIn />}
       {sorted.length > 1 && <Grid exams={sorted.slice(0, 4).reverse()} body={body} />}
 

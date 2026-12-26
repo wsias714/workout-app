@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, ArrowLeft, Check, Trophy, Plus, Minus } from
 import { C, MONO } from "../lib/theme";
 import { epley, fmtShort, setsForExercise } from "../lib/helpers";
 import SwipeableRow from "./SwipeableRow";
+import { atGym, isMachine } from "../lib/gymTrend.ts";
 import HistoryPanel from "./HistoryPanel";
 import ModePicker from "./ModePicker";
 import NumInput, { closeKeyboard, stepBtn } from "./NumInput";
@@ -87,7 +88,8 @@ export default function WorkoutDetailScreen({
     return sessions.length ? Math.max(...sessions.map((s) => s.e1rm)) : 0;
   }, [workouts, ex.name]);
 
-  const historySessions = useMemo(() => setsForExercise(workouts, ex.name), [workouts, ex.name]);
+  // another gym's machine has other weights, so it is not in this trend
+  const historySessions = useMemo(() => setsForExercise(isMachine(ex.name) ? atGym(workouts, session.gym || "main") : workouts, ex.name), [workouts, ex.name, session.gym]);
 
   // Checking the last set starts the rest timer over the bottom of the screen: lift the button that just lit up clear of it.
   const ctaRef = useRef(null);
