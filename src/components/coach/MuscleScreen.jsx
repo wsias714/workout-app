@@ -4,7 +4,7 @@ import { DAY, FRESH_DAYS, LEVEL_TESTS, LOG_AS, TESTS, allMarks, isWeightOld, lev
 import { MUSCLE_NAMES, setsByMuscle } from "../../lib/muscles.ts";
 import { LEVEL_NAMES, place } from "../../lib/standards.ts";
 import { filled, newestFirst, readResult } from "../../lib/exam.ts";
-import { fmtShort } from "../../lib/helpers";
+import { fmtShort, fmtDate } from "../../lib/helpers";
 import BodyFigure from "./BodyFigure";
 import { num } from "./BodyTab";
 import { Back, H2, Ladder, TrendLine, card, rowStyle, small, softButton } from "./ui";
@@ -89,10 +89,10 @@ export default function MuscleScreen({ id, workouts, body, statuses, workOpts, g
               <span style={{ fontSize: 30, fontWeight: 800, letterSpacing: -0.5 }}>{kind === "lift" ? `${s.scored.score.toFixed(2)}×` : num(s.mark.value)}</span>
               <span style={{ ...small, fontSize: 14 }}>{kind === "lift" ? `body weight · about ${Math.round(s.mark.value)} ${body.unit} for one rep` : unit}</span>
             </div>
-            <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{levelName(s.scored)}{s.stale ? ` · last tested ${fmtShort(s.mark.date)}` : ""}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, marginTop: 2 }}>{levelName(s.scored)}{s.stale ? ` · last tested ${fmtDate(s.mark.date)}` : ""}</div>
             <Ladder pos={s.scored.pos} old={lastExam?.pos} names />
             <div style={{ ...small, marginTop: 8 }}>
-              Solid dot: now.{lastExam ? ` Open dot: last exam, ${lastExam.text}.` : ""} {CROWD[kind]}
+              Solid dot: {s.stale ? "that result" : "now"}.{lastExam ? ` Open dot: last exam, ${lastExam.text}.` : ""} {CROWD[kind]}
               {s.scored.weight && isWeightOld(s.scored.weight) && ` The nearest weigh-in is ${s.scored.weight.daysOff} days from this set.`}
             </div>
           </>
@@ -114,14 +114,14 @@ export default function MuscleScreen({ id, workouts, body, statuses, workOpts, g
               <H2>Next step</H2>
               {boxes([t.step])}
               <div style={{ ...small, fontSize: 13.5, marginTop: 10 }}>
-                Your best{s.stale ? "" : " in the last 12 weeks"}: {s.mark.weight} × {s.mark.reps} on {fmtShort(s.mark.date)}. {LEVEL_NAMES[t.level]} ({s.scored.next.toFixed(2)}×) is a longer-term goal: {t.sets.map((x) => `${x.weight} × ${x.reps}`).join(" or ")}.
+                Your best{s.stale ? "" : " in the last 12 weeks"}: {s.mark.weight} × {s.mark.reps} on {(s.stale ? fmtDate : fmtShort)(s.mark.date)}. {LEVEL_NAMES[t.level]} ({s.scored.next.toFixed(2)}×) is a longer-term goal: {t.sets.map((x) => `${x.weight} × ${x.reps}`).join(" or ")}.
               </div>
             </>
           ) : (
             <>
               <H2>To reach {LEVEL_NAMES[t.level]} ({s.scored.next.toFixed(2)}×)</H2>
               {boxes(t.sets)}
-              <div style={{ ...small, fontSize: 13.5, marginTop: 10 }}>Your best{s.stale ? "" : " in the last 12 weeks"}: {s.mark.weight} × {s.mark.reps} on {fmtShort(s.mark.date)}.</div>
+              <div style={{ ...small, fontSize: 13.5, marginTop: 10 }}>Your best{s.stale ? "" : " in the last 12 weeks"}: {s.mark.weight} × {s.mark.reps} on {(s.stale ? fmtDate : fmtShort)(s.mark.date)}.</div>
             </>
           )}
         </div>
@@ -129,7 +129,7 @@ export default function MuscleScreen({ id, workouts, body, statuses, workOpts, g
       {t && kind !== "lift" && (
         <div style={{ ...card, borderColor: C.amber }}>
           <H2>To reach {LEVEL_NAMES[t.level]}</H2>
-          <div style={{ fontSize: 15 }}><b style={{ fontFamily: MONO, fontSize: 20 }}>{num(t.value)} {unit}</b> · {num(t.gap)} more than now</div>
+          <div style={{ fontSize: 15 }}><b style={{ fontFamily: MONO, fontSize: 20 }}>{num(t.value)} {unit}</b> · {num(t.gap)} more than {s.stale ? "then" : "now"}</div>
         </div>
       )}
       {s.scored && !t && <div style={card}><H2>Top of the scale</H2><div style={small}>There is no higher published mark for this test.</div></div>}
@@ -140,7 +140,7 @@ export default function MuscleScreen({ id, workouts, body, statuses, workOpts, g
           <TrendLine points={line} format={(v) => `${Math.round(v)}`} goal={t && !t.longTerm ? t.value : undefined} goalLabel={t && `${LEVEL_NAMES[t.level]}, ${Math.round(t.value)} ${unit}`} />
         </div>
       )}
-      {trend && !(s.test && line.length > 0) && (
+      {trend && (s.stale || !(s.test && line.length > 0)) && (
         <div style={card}>
           <H2>{trend.exercise}</H2>
           <div style={small}>

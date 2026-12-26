@@ -4,7 +4,7 @@ import { TESTS, closest, isWeightOld, levelName, missingAnswers, muscleTrend, tr
 import { MUSCLES, MUSCLE_NAMES, setsByMuscle } from "../../lib/muscles.ts";
 import { LEVEL_NAMES } from "../../lib/standards.ts";
 import { saveProfile } from "../../lib/bodyMeta.ts";
-import { fmtShort } from "../../lib/helpers";
+import { fmtDate } from "../../lib/helpers";
 import BodyFigure from "./BodyFigure";
 import { Choice, H2, MUTED, Swatch, button, card, linkButton, rowStyle, small } from "./ui";
 
@@ -35,7 +35,7 @@ export default function BodyTab({ workouts, body, statuses, workOpts, setMeta, g
 
   const line = (m) => {
     const s = statuses[m];
-    if (s.scored) return `${levelName(s.scored)} · ${evidence(s)}${s.stale ? ` · last tested ${fmtShort(s.mark.date)}` : ""}`;
+    if (s.scored) return `${levelName(s.scored)} · ${evidence(s)}${s.stale ? ` · last tested ${fmtDate(s.mark.date)}` : ""}`;
     const t = trends[m];
     return `Trend only · ${!t ? "nothing in the last 12 weeks" : t.pct === null ? `${t.exercise}, too new to compare` : `${t.exercise} ${trendWord(t.pct)}`}`;
   };

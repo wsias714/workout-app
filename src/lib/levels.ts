@@ -10,7 +10,6 @@ import {
 
 export const DAY = 86_400_000;
 export const FRESH_DAYS = 84; // a level counts sets this recent
-export const UNTESTED_DAYS = 180; // past this the old level is dropped
 const BW_NEAR_DAYS = 60;
 
 export interface Body {
@@ -134,7 +133,6 @@ export function currentMark(marks: Mark[], now: number): { mark: Mark; stale: bo
   const past = marks.filter((m) => ms(m.date) <= now + DAY);
   if (!past.length) return null;
   const last = Math.max(...past.map((m) => ms(m.date)));
-  if (now - last > UNTESTED_DAYS * DAY) return null;
   const stale = now - last > FRESH_DAYS * DAY;
   const from = (stale ? last : now) - FRESH_DAYS * DAY;
   const mark = past.filter((m) => ms(m.date) >= from).reduce((a, b) => (b.value > a.value ? b : a));

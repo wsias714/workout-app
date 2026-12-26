@@ -56,9 +56,11 @@ test("peak-age setting raises the bar for an older lifter", () => {
   assert.equal(muscleStatuses(w, body({ profile: { ...older, compare: "peak" } })).chest.scored!.level, 2);
 });
 
-test("a lift not done for 12 weeks keeps its old level, marked stale; after 180 days it is untested", () => {
+test("a lift not done for 12 weeks keeps its old level, marked stale; however long ago that was", () => {
   assert.equal(muscleStatuses([wk(100, "Squat (Barbell)", [[250, 5]])], body()).quads.stale, true);
-  assert.equal(muscleStatuses([wk(181, "Squat (Barbell)", [[250, 5]])], body()).quads.scored, undefined);
+  const old = muscleStatuses([wk(700, "Squat (Barbell)", [[250, 5]])], body()).quads;
+  assert.ok(old.scored);
+  assert.equal(old.stale, true);
 });
 
 test("same lift in kg gives the same level", () => {
