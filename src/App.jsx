@@ -24,7 +24,7 @@ import { useSync } from "./sync/useSync.ts";
 import { applyTweak } from "./lib/routineTweak.ts";
 import { extendRest, startRest } from "./lib/restTimer.ts";
 import { completedExercises, restoreExercise, restoreSet, setCounts, uniqueName, unsavedNote } from "./lib/session.ts";
-import { adjust, currentMode, heaviestSet, lastWorkoutAt, planFor, refill, repeatExercises, setWeight } from "./lib/prefill.ts";
+import { adjust, currentMode, heaviestSet, lastWorkoutAt, planFor, refill, repeatExercises, setWeight, lastSession } from "./lib/prefill.ts";
 import { addHomeGym, hasHomeGym, HOME_GYM } from "./lib/homeGym.ts";
 import { HomeGymGuide, HomeGymOffer } from "./components/HomeGym";
 import { draftExercise, saveDraft } from "./lib/routineEdit.ts";
@@ -255,36 +255,6 @@ const STARTERS = {
     { name: "HOA Lower (edit me)", ex: ["Goblet Squat", "Leg Press", "Leg Extension", "Leg Curl", "Romanian Deadlift"] },
   ],
 };
-
-/* ----------------------- progression / analytics ------------------------- */
-function suggestTarget(workouts, name, settings) {
-  const sessions = setsForExercise(workouts.filter((w) => !isExamWorkout(w)), name); // one test set is not a plan
-  if (!sessions.length) return null;
-  const last = sessions[sessions.length - 1];
-  const working = last.sets;
-  const { repLow, repHigh, increment } = settings;
-  const allAtTop = working.every((s) => s.reps >= repHigh);
-  const topWeight = Math.max(...working.map((s) => s.weight));
-  const setCount = Math.max(working.length, 3);
-  if (allAtTop) {
-    return {
-      sets: setCount,
-      reps: repLow,
-      weight: topWeight + increment,
-      note: "Hit the top of your range last time — add weight.",
-      beat: last.e1rm,
-    };
-  }
-  // progress reps within range on the top set's weight
-  const minReps = Math.min(...working.map((s) => s.reps));
-  return {
-    sets: setCount,
-    reps: Math.min(minReps + 1, repHigh),
-    weight: topWeight,
-    note: "Add a rep toward the top of your range.",
-    beat: last.e1rm,
-  };
-}
 
 /* ------------------------------ UI atoms --------------------------------- */
 const prLabel = (k) => (k === "volume" ? "total weight" : "est. 1RM");
@@ -1368,7 +1338,7 @@ function ProgressScreen({ workouts, meta, settings, U, gymName }) {
   const bestE = sessions.length ? Math.max(...sessions.map((s) => s.e1rm)) : 0;
   const bestW = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.weight))) : 0;
   const maxR = sessions.length ? Math.max(...sessions.flatMap((s) => s.sets.map((x) => x.reps))) : 0;
-  const target = current ? suggestTarget(shown, current, settings) : null;
+  const last = current ? lastSession(shown, current, gym || meta.activeGym) : null;
 
   if (!names.length)
     return (
@@ -1486,10 +1456,10 @@ function ProgressScreen({ workouts, meta, settings, U, gymName }) {
           <Stat label="Top weight" value={bestW} unit={U} />
           <Stat label="Max reps" value={maxR} color={C.cyan} />
         </div>
-        {target && (
+        {last && (
           <div style={{ marginTop: 12, padding: "10px 12px", background: C.cyanDim, borderRadius: 10, color: C.cyan, fontSize: 13 }}>
             <Flame size={14} style={{ verticalAlign: -2, marginRight: 4 }} />
-            Next: <b>{target.sets}×{target.reps} @ {target.weight}{U}</b> — {target.note}
+            Last time, {fmtShort(last.date)}: <b>{last.sets.map((x) => `${x.weight}×${x.reps}`).join(" / ")}</b>
           </div>
         )}
       </div>
